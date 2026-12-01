@@ -186,6 +186,38 @@ fun AccountScreen(hub: Hub) {
             }
         }
 
+        Group("ОБНОВЛЕНИЯ") {
+            // Скачивать → Только сообщать → Не проверять, по кругу.
+            SettingRow("Новые версии", hub.updateMode.title, valueColor = C.Violet300, hairline = false) {
+                val all = UpdateMode.entries
+                hub.chooseUpdateMode(all[(all.indexOf(hub.updateMode) + 1) % all.size])
+            }
+            val u = hub.update
+            SettingRow(
+                "Проверить сейчас",
+                when (u) {
+                    UpdateState.Checking -> "проверяю…"
+                    is UpdateState.Downloading -> "скачиваю ${u.release.version}: ${(u.progress * 100).toInt()}%"
+                    is UpdateState.Ready -> "${u.release.version} готова — установить"
+                    is UpdateState.Found -> "есть ${u.release.version}"
+                    is UpdateState.Failed -> "ошибка, ещё раз"
+                    null -> "версия ${BuildConfig.VERSION_NAME}"
+                },
+                labelColor = C.Violet300,
+            ) {
+                if (u?.release != null) hub.updateOpen = true else hub.checkUpdates(manual = true)
+            }
+            Text(
+                when (hub.updateMode) {
+                    UpdateMode.Download -> "Новая версия с GitHub скачивается сама, а установку Android попросит подтвердить."
+                    UpdateMode.Notify -> "При запуске приложение проверяет GitHub и сообщает, если вышла новая версия."
+                    UpdateMode.Off -> "Само ничего не проверяет — только по кнопке выше."
+                },
+                style = T.small.copy(fontSize = 12.sp, color = C.N500),
+                modifier = Modifier.padding(start = 14.dp, end = 14.dp, bottom = 12.dp),
+            )
+        }
+
         Group("О ПРОГРАММЕ") {
             SettingRow("Версия", "${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})", hairline = false)
             SettingRow("Источники", Site.entries.joinToString(" · ") { it.title }, valueColor = C.Violet300)

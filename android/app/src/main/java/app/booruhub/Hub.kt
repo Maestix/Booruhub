@@ -715,6 +715,95 @@ class Hub(app: Application) : AndroidViewModel(app) {
     var columns by mutableStateOf(prefs.getInt("columns", 3))
         private set
 
+    // --- updates from GitHub (Updates.kt) -------------------------------------------
+
+    var updateMode by mutableStateOf(UpdateMode.of(prefs.getString("updateMode", null)))
+        private set
+    /** Where the newest release stands; null when nothing is to be said. */
+    var update by mutableStateOf<UpdateState?>(null)
+        private set
+    /** The update dialog is up. */
+    var updateOpen by mutableStateOf(false)
+    private var updateJob: Job? = null
+
+    fun chooseUpdateMode(m: UpdateMode) {
+        updateMode = m
+        prefs.edit().putString("updateMode", m.key).apply()
+        if (m == UpdateMode.Off) { updateJob?.cancel(); if (update !is UpdateState.Ready) update = null }
+    }
+
+    /**
+     * Looks for a newer release. On its own (at start) it looks at most every
+     * six hours and passes over a version the person skipped; asked for, it
+     * always looks and says what it found.
+     */
+    fun checkUpdates(manual: Boolean) {
+        if (!manual && updateMode == UpdateMode.Off) return
+        val now = System.currentTimeMillis()
+        if (!manual && now - prefs.getLong("updateChecked", 0L) < 6 * 3_600_000L) return
+        if (updateJob?.isActive == true) return
+        if (manual) update = UpdateState.Checking
+        updateJob = viewModelScope.launch {
+            try {
+                val r = Updates.latest()
+                prefs.edit().putLong("updateChecked", now).apply()
+                when {
+                    r == null -> { update = null; if (manual) say("У вас последняя версия ${BuildConfig.VERSION_NAME}") }
+                    !manual && prefs.getString("updateSkip", null) == r.version -> update = null
+                    updateMode == UpdateMode.Download && !manual -> fetch(r, show = true)
+                    else -> { update = UpdateState.Found(r); updateOpen = true }
+                }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                update = null
+                if (manual) say("Не удалось проверить обновления: ${humanError(e)}")
+            }
+        }
+    }
+
+    /** Fetches the release's APK; [show] opens the dialog when it is ready. */
+    private suspend fun fetch(r: Release, show: Boolean) {
+        update = UpdateState.Downloading(r, 0f)
+        try {
+            val file = Updates.download(getApplication(), r) { p -> update = UpdateState.Downloading(r, p) }
+            update = UpdateState.Ready(r, file)
+            if (show) updateOpen = true
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            update = UpdateState.Found(r)
+            throw e
+        } catch (e: Exception) {
+            update = UpdateState.Failed(r, humanError(e))
+        }
+    }
+
+    fun downloadUpdate() {
+        val r = (update as? UpdateState.Found)?.release ?: (update as? UpdateState.Failed)?.release ?: return
+        updateJob?.cancel()
+        updateJob = viewModelScope.launch { fetch(r, show = false) }
+    }
+
+    /** Hands the checked APK to Android's installer, asking for the right first if need be. */
+    fun installUpdate() {
+        val ready = update as? UpdateState.Ready ?: return
+        val ctx = getApplication<Application>()
+        if (!Updates.mayInstall(ctx)) {
+            say("Разрешите BooruHub устанавливать приложения и нажмите «Установить» ещё раз")
+            Updates.askPermission(ctx)
+            return
+        }
+        runCatching { Updates.install(ctx, ready.file) }.onFailure { say("Не открылся установщик: ${humanError(it as? Exception ?: Exception(it))}") }
+    }
+
+    /** Not this version: automatic checks keep quiet about it. */
+    fun skipUpdate() {
+        val r = update?.release ?: return
+        prefs.edit().putString("updateSkip", r.version).apply()
+        updateJob?.cancel()
+        update = null
+        updateOpen = false
+    }
+
     /** How far a tap on a video's side jumps, in seconds: 5, 10 or 15. */
     var seekStep by mutableStateOf(prefs.getInt("seekStep", 10))
         private set
@@ -1140,4 +1229,15 @@ class Hub(app: Application) : AndroidViewModel(app) {
         if (p.fileUrl == null) { say("У поста нет файла"); return }
         if (Downloads.add(p)) say("Скачиваю #${p.id}") else say("Уже в загрузках")
     }
+}
+
+/** The newest release as the app sees it. */
+sealed interface UpdateState {
+    val release: Release? get() = null
+
+    data object Checking : UpdateState
+    data class Found(override val release: Release) : UpdateState
+    data class Downloading(override val release: Release, val progress: Float) : UpdateState
+    data class Ready(override val release: Release, val file: java.io.File) : UpdateState
+    data class Failed(override val release: Release, val error: String) : UpdateState
 }

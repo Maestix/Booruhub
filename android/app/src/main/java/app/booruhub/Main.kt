@@ -1,5 +1,9 @@
 package app.booruhub
 
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.core.spring
@@ -218,7 +222,64 @@ fun App(hub: Hub) {
         hub.web?.let { WebScreen(hub, it) }
 
         Toast(hub.toast, Modifier.align(Alignment.BottomCenter))
+
+        // A newer release on GitHub: looked for once a start (Hub.checkUpdates
+        // keeps it to every six hours), and the dialog when there is news.
+        androidx.compose.runtime.LaunchedEffect(Unit) { hub.checkUpdates(manual = false) }
+        if (hub.updateOpen) UpdateDialog(hub)
     }
+}
+
+/** A newer release: what is in it, and fetching and installing it. */
+@Composable
+fun UpdateDialog(hub: Hub) {
+    val state = hub.update
+    val r = state?.release ?: return
+    androidx.compose.material3.AlertDialog(
+        onDismissRequest = { hub.updateOpen = false },
+        containerColor = C.Surface,
+        shape = S.card,
+        title = { Text("BooruHub ${r.version}", style = T.card.copy(fontSize = 18.sp)) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text("Сейчас у вас ${BuildConfig.VERSION_NAME}.", style = T.small.copy(color = C.N500))
+                if (r.notes.isNotBlank()) Text(
+                    r.notes.replace("**", "").replace("`", ""),
+                    style = T.small,
+                    modifier = Modifier.heightIn(max = 260.dp).verticalScroll(rememberScrollState()),
+                )
+                when (state) {
+                    is UpdateState.Downloading -> {
+                        androidx.compose.material3.LinearProgressIndicator(
+                            progress = { state.progress },
+                            color = C.Accent,
+                            trackColor = C.Tint,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        Text("Скачиваю… ${(state.progress * 100).toInt()}%" + if (r.size > 0) " из ${bytes(r.size)}" else "", style = T.tiny)
+                    }
+                    is UpdateState.Ready -> Text("Скачано и проверено: подпись та же, что у этой версии.", style = T.tiny.copy(color = C.Violet300))
+                    is UpdateState.Failed -> Text(state.error, style = T.small.copy(color = C.Bad))
+                    else -> if (r.size > 0) Text("Размер ${bytes(r.size)}", style = T.tiny)
+                }
+            }
+        },
+        confirmButton = {
+            val (label, action) = when (state) {
+                is UpdateState.Ready -> "Установить" to { hub.installUpdate() }
+                is UpdateState.Downloading -> "Скачивается…" to {}
+                else -> "Скачать и установить" to { hub.downloadUpdate() }
+            }
+            Text(label, style = T.body.copy(color = C.Accent, fontWeight = FontWeight.Bold),
+                modifier = Modifier.clip(S.pill).clickable(enabled = state !is UpdateState.Downloading, onClick = action).padding(12.dp))
+        },
+        dismissButton = {
+            Row {
+                Text("Пропустить", style = T.body.copy(color = C.N500), modifier = Modifier.clip(S.pill).clickable { hub.skipUpdate() }.padding(12.dp))
+                Text("Позже", style = T.body.copy(color = C.N400), modifier = Modifier.clip(S.pill).clickable { hub.updateOpen = false }.padding(12.dp))
+            }
+        },
+    )
 }
 
 private data class NavItem(val tab: Tab, val label: String, val icon: androidx.compose.ui.graphics.vector.ImageVector)
