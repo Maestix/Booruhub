@@ -87,7 +87,35 @@ fun FeedScreen(
     top: (@Composable () -> Unit)? = null,
 ) {
     LaunchedEffect(feed, feed.tags) {
-        if (feed.posts.isEmpty() && !feed.loading && feed.error == null) hub.load(feed, reset = true)
+        // A kept page from the last launch is on show: the fresh one is asked at once.
+        if ((feed.posts.isEmpty() || feed.kept) && !feed.loading && feed.error == null) hub.load(feed, reset = true)
+    }
+    // Thumbnails a couple of screens below the last one shown go to the disk
+    // cache ahead, so a quick scroll finds them there instead of grey tiles.
+    val ctx = androidx.compose.ui.platform.LocalContext.current
+    LaunchedEffect(feed, hub.columns) {
+        val asked = HashSet<String>()
+        val jobs = ArrayDeque<coil3.request.Disposable>()
+        val ahead = hub.columns * 8
+        try {
+            androidx.compose.runtime.snapshotFlow { feed.grid.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1 }
+                .collect { last ->
+                    if (last < 0) return@collect
+                    for (i in last + 1..last + ahead) {
+                        val p = feed.posts.getOrNull(i) ?: break
+                        // A blacklisted post is shown blurred from its own request, if at all.
+                        if (!asked.add(p.key) || (!feed.local && hub.isBlocked(p))) continue
+                        val url = p.thumbUrl ?: continue
+                        jobs.addLast(coil3.SingletonImageLoader.get(ctx).enqueue(
+                            ImageRequest.Builder(ctx).data(url).memoryCachePolicy(coil3.request.CachePolicy.DISABLED).size(96).build(),
+                        ))
+                        // Ones scrolled far past stop, if still going.
+                        while (jobs.size > ahead * 2) jobs.removeFirst().dispose()
+                    }
+                }
+        } finally {
+            jobs.forEach { it.dispose() }
+        }
     }
     Box(Modifier.fillMaxSize()) {
         Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.statusBars)) {
@@ -182,10 +210,12 @@ private fun PickHeader(hub: Hub, feed: Feed) {
         RoundButton(Icons.Close, { hub.clearPicks() }, size = 34.dp, bg = C.Tint, tint = C.N300)
         val n = hub.picked.size
         Text("Выбрано $n", style = T.title.copy(fontSize = 19.sp), modifier = Modifier.weight(1f))
-        val all = feed.posts.isNotEmpty() && feed.posts.all { it.key in hub.picked }
+        // What the grid shows: hidden posts are not picked, nor counted.
+        val shown = feed.posts.filter { !it.blocked || !hub.blockHide }
+        val all = shown.isNotEmpty() && shown.all { it.key in hub.picked }
         Box(
             Modifier.clip(S.pill).background(C.Violet.copy(alpha = 0.18f)).clickable { hub.pickAll(feed) }.padding(horizontal = 12.dp, vertical = 7.dp),
-        ) { Text(if (all) "Снять все" else "Все ${feed.posts.size}", style = T.small.copy(color = C.Violet300, fontWeight = FontWeight.SemiBold, fontSize = 12.5.sp)) }
+        ) { Text(if (all) "Снять все" else "Все ${shown.size}", style = T.small.copy(color = C.Violet300, fontWeight = FontWeight.SemiBold, fontSize = 12.5.sp)) }
     }
 }
 
@@ -219,7 +249,8 @@ private fun Header(hub: Hub, feed: Feed, title: String?, note: String?, onBack: 
                         },
                     ) { change, dx -> total += dx; change.consume() }
                 } else Modifier)
-                .clickable { hub.tab = Tab.Search }
+                // A pool's or a collection's line is not the tab's query to edit.
+                .then(if (title == null) Modifier.clickable { hub.tab = Tab.Search } else Modifier)
                 .padding(horizontal = 6.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -431,7 +462,10 @@ private fun Footer(hub: Hub, feed: Feed, empty: String) {
                 Text(feed.error.orEmpty(), style = T.small, textAlign = TextAlign.Center)
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     GhostButton("Ещё раз", { hub.load(feed, reset = feed.posts.isEmpty()) }, icon = Icons.Refresh)
-                    if (feed.site == "e621" || feed.site == MIX) GhostButton("Cloudflare", { hub.openCloudflare() }, color = C.Violet, icon = Icons.Shield)
+                    // The check of the site that asked for one.
+                    (feed.cfSite ?: "e621".takeIf { feed.site == "e621" })?.let { cf ->
+                        GhostButton("Cloudflare", { hub.openCloudflare(cf) }, color = C.Violet, icon = Icons.Shield)
+                    }
                 }
             }
             feed.end && feed.posts.isEmpty() -> Text(empty, style = T.small, textAlign = TextAlign.Center, modifier = Modifier.padding(horizontal = 32.dp))

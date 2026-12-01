@@ -10,6 +10,7 @@ import okhttp3.Dns
 import okhttp3.HttpUrl
 import okhttp3.OkHttpClient
 import okhttp3.Response
+import kotlinx.coroutines.async
 import java.io.IOException
 import java.net.Inet4Address
 import java.net.InetAddress
@@ -58,10 +59,14 @@ object Net {
         client = OkHttpClient.Builder()
             .cookieJar(WebCookies)
             .addInterceptor { chain ->
-                // e621 gets the WebView's agent its Cloudflare pass is tied to; the
-                // other boorus' CDNs stop a browser's agent that has no pass of theirs.
-                val host = chain.request().url.host
-                val agent = if (host == "e621.net" || host.endsWith(".e621.net")) ua else plainUa
+                // e621 gets the WebView's agent its Cloudflare pass is tied to; so does
+                // another booru's CDN once a check there was passed (the pass cookie
+                // goes with the request, and is good only with that agent). Without
+                // one, those CDNs stop a browser's agent: they get the app's own.
+                val url = chain.request().url
+                val host = url.host
+                val passed = host == "e621.net" || host.endsWith(".e621.net") || WebCookies.has(url.toString(), "cf_clearance")
+                val agent = if (passed) ua else plainUa
                 val req = chain.request().newBuilder().header("User-Agent", agent)
                 // Gelbooru's CDN answers a request without its site as Referer
                 // with a redirect to the gallery page: HTML instead of the picture.
@@ -93,16 +98,43 @@ object Ipv4First : Dns {
 object VideoCache {
     private var cache: androidx.media3.datasource.cache.SimpleCache? = null
 
-    fun factory(ctx: Context): androidx.media3.datasource.DataSource.Factory {
-        val c = cache ?: androidx.media3.datasource.cache.SimpleCache(
-            java.io.File(ctx.cacheDir, "video"),
-            androidx.media3.datasource.cache.LeastRecentlyUsedCacheEvictor(200L * 1024 * 1024),
-            androidx.media3.database.StandaloneDatabaseProvider(ctx),
-        ).also { cache = it }
-        return androidx.media3.datasource.cache.CacheDataSource.Factory()
-            .setCache(c)
+    @Synchronized
+    private fun cache(ctx: Context) = cache ?: androidx.media3.datasource.cache.SimpleCache(
+        java.io.File(ctx.cacheDir, "video"),
+        androidx.media3.datasource.cache.LeastRecentlyUsedCacheEvictor(200L * 1024 * 1024),
+        androidx.media3.database.StandaloneDatabaseProvider(ctx),
+    ).also { cache = it }
+
+    fun factory(ctx: Context): androidx.media3.datasource.cache.CacheDataSource.Factory =
+        androidx.media3.datasource.cache.CacheDataSource.Factory()
+            .setCache(cache(ctx))
             .setUpstreamDataSourceFactory(androidx.media3.datasource.okhttp.OkHttpDataSource.Factory(Net.client))
             .setFlags(androidx.media3.datasource.cache.CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
+
+    /** How much of the next video is fetched ahead: its first seconds. */
+    private const val AHEAD = 2L * 1024 * 1024
+
+    /**
+     * Puts the start of [url] in the cache, so the player opens it from disk.
+     * Stops when cancelled (the person swiped elsewhere); what came is kept.
+     */
+    suspend fun prefetch(ctx: Context, url: String): Unit = kotlinx.coroutines.coroutineScope {
+        val writer = androidx.media3.datasource.cache.CacheWriter(
+            factory(ctx).createDataSource(),
+            androidx.media3.datasource.DataSpec.Builder().setUri(url).setLength(AHEAD).build(),
+            null,
+            null,
+        )
+        // `cache()` blocks its thread; a cancel here tells the writer to stop.
+        // Cancelled, offline or refused, the player fetches the rest itself.
+        val work = async(kotlinx.coroutines.Dispatchers.IO) { runCatching { writer.cache() } }
+        try {
+            work.await()
+            Unit
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            writer.cancel()
+            throw e
+        }
     }
 }
 
@@ -123,15 +155,7 @@ object WebCookies : CookieJar {
         cm.getCookie(url)?.split(';')?.any { it.trim().startsWith("$name=") } == true
 }
 
-/** Cloudflare wants a browser to prove itself: open the WebView. */
-class CloudflareChallenge : IOException("Cloudflare challenge")
+/** Cloudflare wants a browser to prove itself on [site] (a [Site.code]): open the WebView there. */
+class CloudflareChallenge(val site: String = "e621") : IOException("Cloudflare challenge")
 
 class ApiError(message: String) : IOException(message)
-
-fun Response.isChallenge(): Boolean {
-    if (code != 403 && code != 503 && code != 429) return false
-    if (header("cf-mitigated").equals("challenge", ignoreCase = true)) return true
-    val server = header("Server").orEmpty()
-    val type = header("Content-Type").orEmpty()
-    return server.contains("cloudflare", ignoreCase = true) && type.contains("text/html")
-}

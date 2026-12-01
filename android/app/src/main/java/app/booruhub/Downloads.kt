@@ -94,12 +94,18 @@ object Downloads {
     /** Where a file grows while it downloads, so a pause can resume it. */
     private fun part(d: Dl) = File(app.cacheDir, "dl/${d.file}.part")
 
-    private fun core(m: String, vararg args: Pair<String, Any?>) = scope.launch(Dispatchers.IO) {
+    /** One thread for the queue's calls: a pause and a start tapped in a row reach the core in that order. */
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    private val queue = Dispatchers.IO.limitedParallelism(1)
+
+    private fun core(m: String, vararg args: Pair<String, Any?>) = scope.launch(queue) {
         runCatching { Core.request(m, *args) }
     }
 
     fun init(ctx: Context) {
         app = ctx.applicationContext
+        // The queue is not kept between launches, so neither are its half-done files.
+        scope.launch(Dispatchers.IO) { File(app.cacheDir, "dl").listFiles()?.forEach { it.delete() } }
         // Finished files are remembered between launches; the queue is not.
         val prefs = app.getSharedPreferences("downloads", Context.MODE_PRIVATE)
         runCatching {
@@ -163,6 +169,8 @@ object Downloads {
                         "queued" -> d.state = DlState.Queued
                         "running" -> d.state = DlState.Running
                         "failed" -> { d.state = DlState.Failed; d.error = st.optString("error", "ошибка") }
+                        // The core stopped a file the app still waits for: start it again.
+                        "paused" -> start(d)
                         "done" -> finish(d)
                     }
                 }
@@ -196,20 +204,35 @@ object Downloads {
         val ext = d.file.substringAfterLast('.').lowercase()
         val mime = when (ext) {
             "jpg", "jpeg" -> "image/jpeg"; "png" -> "image/png"; "gif" -> "image/gif"; "webp" -> "image/webp"
-            "webm" -> "video/webm"; "mp4" -> "video/mp4"; else -> "application/octet-stream"
+            "webm" -> "video/webm"; "mp4" -> "video/mp4"
+            else -> android.webkit.MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext) ?: "application/octet-stream"
         }
         val video = mime.startsWith("video/")
-        val collection = if (video) MediaStore.Video.Media.EXTERNAL_CONTENT_URI else MediaStore.Images.Media.EXTERNAL_CONTENT_URI
+        val image = mime.startsWith("image/")
+        // A file that is neither (a flash game, an archive) goes to Downloads:
+        // the gallery takes only pictures and videos.
+        val (collection, dir) = when {
+            video -> MediaStore.Video.Media.EXTERNAL_CONTENT_URI to Environment.DIRECTORY_MOVIES
+            image -> MediaStore.Images.Media.EXTERNAL_CONTENT_URI to Environment.DIRECTORY_PICTURES
+            else -> MediaStore.Downloads.EXTERNAL_CONTENT_URI to Environment.DIRECTORY_DOWNLOADS
+        }
         val values = ContentValues().apply {
             put(MediaStore.MediaColumns.DISPLAY_NAME, d.file)
             put(MediaStore.MediaColumns.MIME_TYPE, mime)
-            put(MediaStore.MediaColumns.RELATIVE_PATH, (if (video) Environment.DIRECTORY_MOVIES else Environment.DIRECTORY_PICTURES) + "/BooruHub")
+            put(MediaStore.MediaColumns.RELATIVE_PATH, "$dir/BooruHub")
             put(MediaStore.MediaColumns.IS_PENDING, 1)
         }
         val resolver = app.contentResolver
         val uri = resolver.insert(collection, values) ?: throw ApiError("галерея не приняла файл")
-        resolver.openOutputStream(uri)?.use { out -> part.inputStream().use { it.copyTo(out) } }
-        resolver.update(uri, ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) }, null, null)
+        try {
+            val out = resolver.openOutputStream(uri) ?: throw ApiError("галерея не открыла файл на запись")
+            out.use { o -> part.inputStream().use { it.copyTo(o) } }
+            resolver.update(uri, ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) }, null, null)
+        } catch (e: Exception) {
+            // No empty entry left behind in the gallery.
+            runCatching { resolver.delete(uri, null, null) }
+            throw e
+        }
         return uri.toString()
     }
 

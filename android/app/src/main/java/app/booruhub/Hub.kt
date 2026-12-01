@@ -59,6 +59,17 @@ class Feed(tags: String = "") {
      * instead of appending to them.
      */
     var stale = false
+    /** The site whose Cloudflare check stopped the last load, if one did. */
+    var cfSite by mutableStateOf<String?>(null)
+    /** A mixed feed's next page on each site; a site missing starts at 1. */
+    val mixPages = HashMap<String, Int>()
+    /** A mixed feed's sites that have nothing more. */
+    val mixDone = HashSet<String>()
+    /**
+     * The posts on show are the first page kept from the last launch, shown
+     * while the fresh one comes; that one replaces them (see [Hub.load]).
+     */
+    var kept = false
 }
 
 /** How many posts a page of a feed asks for. */
@@ -76,7 +87,7 @@ fun hasBest(site: String) = site == "e621" || site == "danbooru"
 
 enum class WebPurpose { Cloudflare, ApiKey }
 
-data class Web(val url: String, val purpose: WebPurpose)
+data class Web(val url: String, val purpose: WebPurpose, val site: String = "e621")
 
 fun humanError(e: Exception): String {
     android.util.Log.w("booruhub", "request failed", e)
@@ -307,7 +318,10 @@ class Hub(app: Application) : AndroidViewModel(app) {
         pendingSaved?.let { id -> list.firstOrNull { it.id == id }?.let { pendingSaved = null; openSaved(it) } }
     }
 
-    fun addSaved(name: String, query: String) = savedCall("saved_add", "name" to name, "query" to query, "site" to (if (site == MIX) "e621" else site)) {
+    fun addSaved(name: String, query: String) = savedCall(
+        "saved_add", "name" to name, "query" to query, "site" to site,
+        "sites" to JSONArray(if (site == MIX) mixSites.toList() else emptyList<String>()),
+    ) {
         say("Запрос сохранён")
         checkSaved(only = it.firstOrNull()?.id)
     }
@@ -330,6 +344,15 @@ class Hub(app: Application) : AndroidViewModel(app) {
     /** Opens a saved query in the feed; the core marks everything in it as seen. */
     fun openSaved(q: Saved) {
         page = null
+        if (q.site == MIX && q.sites.isNotEmpty()) {
+            // A mixed query opens on the tab's mixed feed, with its own sites.
+            val ready = q.sites.filter { Site.entries.any { s -> s.code == it && ready(s) } }
+            if (ready.isNotEmpty() && ready != mixSites.toList()) {
+                mixSites.clear(); mixSites.addAll(ready)
+                if (site == MIX) main.posts.clear()
+                saveTabs()
+            }
+        }
         search(q.query, on = q.site)
         savedCall("saved_open", "id" to q.id, "rating" to ratingTag())
     }
@@ -352,7 +375,7 @@ class Hub(app: Application) : AndroidViewModel(app) {
     }
 
     fun addColl(name: String, first: Post? = null, more: List<Post> = emptyList()) = collCall("coll_add", "name" to name, "post" to first?.toJson()) { list ->
-        if (more.isNotEmpty()) list.lastOrNull { it.name == name }?.let { putInColl(it, more, true) }
+        if (more.isNotEmpty()) list.lastOrNull { it.name == name }?.let { putInColl(it, more, true, already = if (first != null) 1 else 0) }
         else say(if (first != null) "Добавлено в «$name»" else "Коллекция «$name» создана")
     }
 
@@ -366,9 +389,9 @@ class Hub(app: Application) : AndroidViewModel(app) {
     }
 
     /** Several posts into a collection at once (or out, with [on] false). */
-    fun putInColl(c: Coll, posts: List<Post>, on: Boolean) {
+    fun putInColl(c: Coll, posts: List<Post>, on: Boolean, already: Int = 0) {
         collCall("coll_put", "id" to c.id, "on" to on, "posts" to JSONArray(posts.map { it.toJson() })) {
-            val n = posts.size
+            val n = posts.size + already
             say((if (on) "В «${c.name}»: " else "Из «${c.name}» убрано: ") + "$n ${plural(n, "пост", "поста", "постов")}")
         }
     }
@@ -399,13 +422,15 @@ class Hub(app: Application) : AndroidViewModel(app) {
         val i = sets.indexOfFirst { it.id == s.id }
         if (i >= 0) sets[i] = s.copy(posts = if (on) s.posts + mine.map { it.id } else s.posts - mine.map { it.id }.toSet())
         viewModelScope.launch {
+            // The posts the site has taken: a failure midway undoes only the rest.
+            val done = ArrayList<Long>()
             try {
-                for (p in mine) if ((p.id in s.posts) != on) E621.setPost(s.id, p.id, on)
+                for (p in mine) if ((p.id in s.posts) != on) { E621.setPost(s.id, p.id, on); done.add(p.id) }
                 say(if (on) "В сете «${s.name}»" else "Убрано из «${s.name}»")
             } catch (e: Exception) {
                 val j = sets.indexOfFirst { it.id == s.id }
-                if (j >= 0) sets[j] = s
-                say(humanError(e))
+                if (j >= 0) sets[j] = s.copy(posts = if (on) s.posts + done else s.posts - done.toSet())
+                if (e is CloudflareChallenge) openCloudflare(e.site) else say(humanError(e))
             }
         }
     }
@@ -462,7 +487,7 @@ class Hub(app: Application) : AndroidViewModel(app) {
                     if (i >= 0) f.posts[i] = f.posts[i].copy(isFav = true)
                 }
             }
-            if (failed is CloudflareChallenge) openCloudflare()
+            (failed as? CloudflareChallenge)?.let { openCloudflare(it.site) }
             val missed = list.size - done
             say("В избранном: ${done + local.size}" + if (missed > 0) " · не вышло: $missed (${humanError(failed!!)})" else "")
         }
@@ -576,6 +601,8 @@ class Hub(app: Application) : AndroidViewModel(app) {
         pushLogins()
         main.site = site
         restoreTabs()
+        showKeptPage()
+        warmUp()
         // A force-stop or a restored backup leaves the switch on with no job behind it.
         if (prefs.getBoolean("notify", false)) Watch.schedule(app, true, ifMissing = true)
         recent.addAll(prefs.getString("recent", "")!!.split('\n').filter { it.isNotBlank() })
@@ -826,9 +853,11 @@ class Hub(app: Application) : AndroidViewModel(app) {
         feed.job?.cancel()
         if (fresh) {
             feed.page = 1; feed.end = false; feed.stale = true
+            feed.mixPages.clear(); feed.mixDone.clear()
         }
         feed.loading = true
         feed.error = null
+        feed.cfSite = null
         if (fresh && feedTabs.any { it === feed }) saveTabs()
         feed.job = viewModelScope.launch {
             val me = coroutineContext[Job]
@@ -846,27 +875,34 @@ class Hub(app: Application) : AndroidViewModel(app) {
                         // filter: it is applied here.
                         feed.order.startsWith(BEST) && feed.tags.isBlank() && hasBest(feed.site) ->
                             E621.popular(feed.site, feed.order.removePrefix(BEST), feed.page).filter { it.rating in ratings }
-                        feed.site == MIX -> E621.postsMix(feed.mix.toList().ifEmpty { defaultMix() }, query(feed), blockTags(), feed.page)
+                        feed.site == MIX -> mixRound(feed)
                         else -> E621.posts(feed.site, query(feed), blockTags(), feed.page)
                     }
                     if (feed.stale) {
-                        feed.posts.clear()
+                        // The kept page from the last launch is replaced by the fresh
+                        // one, unless a post of it is open: then the fresh posts go after.
+                        if (!(feed.kept && viewer?.first === feed)) feed.posts.clear()
                         feed.stale = false
+                        feed.kept = false
                     }
                     val seen = feed.posts.mapTo(HashSet()) { it.key }
                     val hearted = feed === danFavs
                     val added = got.filter { it.key !in seen && !(blockHide && isBlocked(it)) }.map { if (hearted) it.copy(isFav = true) else it }
                     feed.posts.addAll(added)
+                    markDanbooruLikes(feed, added)
                     feed.page++
-                    if (got.isEmpty() && ids == null) feed.end = true
+                    // A mixed feed ends when every site has; one round may bring nothing while a slow site catches up.
+                    if (got.isEmpty() && ids == null && feed.site != MIX) feed.end = true
                 } while (added.isEmpty() && !feed.end && ++tries < 5)
                 if (reset) {
                     // A finger dragging the grid makes this throw: the posts are already in.
                     runCatching { feed.grid.scrollToItem(0) }
+                    if (feed === main) keepFirstPage(feed)
                 }
             } catch (e: CloudflareChallenge) {
-                feed.error = "Cloudflare просит проверку браузера"
-                openCloudflare()
+                feed.error = "${Site.of(e.site).title}: Cloudflare просит проверку браузера"
+                feed.cfSite = e.site
+                openCloudflare(e.site)
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -874,6 +910,102 @@ class Hub(app: Application) : AndroidViewModel(app) {
             } finally {
                 // A load cancelled by a newer one must not mark the newer one done.
                 if (feed.job === me) feed.loading = false
+            }
+        }
+    }
+
+    /**
+     * One round of a mixed feed: each site at its own page. Only the sites
+     * that answered move on (one that ran dry is done), so a slow site's page
+     * is asked again next round instead of skipped.
+     */
+    private suspend fun mixRound(feed: Feed): List<Post> {
+        val sites = feed.mix.toList().ifEmpty { defaultMix() }.filter { it !in feed.mixDone }
+        if (sites.isEmpty()) { feed.end = true; return emptyList() }
+        val r = E621.postsMix(sites.associateWith { feed.mixPages[it] ?: 1 }, query(feed), blockTags())
+        for ((s, n) in r.answered) {
+            if (n == 0) feed.mixDone.add(s) else feed.mixPages[s] = (feed.mixPages[s] ?: 1) + 1
+        }
+        if (sites.all { it in feed.mixDone }) feed.end = true
+        return r.posts
+    }
+
+    // --- an instant start ------------------------------------------------------------------
+
+    private val keptFile get() = java.io.File(getApplication<Application>().cacheDir, "feed.json")
+
+    /** What the kept page answers: the same source, query, ratings and mix. */
+    private fun keptKey(feed: Feed) = listOf(feed.site, query(feed), feed.mix.joinToString(",")).joinToString("|")
+
+    /** The main feed's first page, kept for the next launch to show at once. */
+    private fun keepFirstPage(feed: Feed) {
+        val key = keptKey(feed)
+        val posts = feed.posts.take(PAGE)
+        if (posts.isEmpty()) return
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching {
+                val arr = JSONArray()
+                for (p in posts) arr.put(p.toJson().put("blocked", p.blocked))
+                val tmp = java.io.File(keptFile.path + ".tmp")
+                tmp.writeText(JSONObject().put("key", key).put("posts", arr).toString())
+                tmp.renameTo(keptFile)
+            }
+        }
+    }
+
+    /**
+     * At launch: the first page kept from last time, on screen at once while
+     * the fresh one loads (the feed screen starts that load, seeing [Feed.kept]).
+     */
+    private fun showKeptPage() {
+        val o = runCatching { JSONObject(keptFile.readText()) }.getOrNull() ?: return
+        if (o.optString("key") != keptKey(main) || main.posts.isNotEmpty()) return
+        val a = o.optJSONArray("posts") ?: return
+        val posts = (0 until a.length()).mapNotNull { runCatching { postFromJson(a.getJSONObject(it)) }.getOrNull() }
+            .filter { !(blockHide && it.blocked) }
+        if (posts.isEmpty()) return
+        main.posts.addAll(posts)
+        main.stale = true
+        main.kept = true
+    }
+
+    /**
+     * Opens connections to the sites the feed is about to ask, and to their
+     * picture servers, while the app draws: over a VPN each TLS handshake is
+     * a few hundred milliseconds the first request would otherwise wait.
+     */
+    private fun warmUp() {
+        val sites = if (main.site == MIX) main.mix.toList().ifEmpty { defaultMix() } else listOf(main.site)
+        viewModelScope.launch(Dispatchers.IO) { runCatching { E621.warm(sites) } }
+        val cdns = sites.mapNotNull {
+            when (it) {
+                Site.E621.code -> "https://static1.e621.net/"
+                Site.Danbooru.code -> "https://cdn.donmai.us/"
+                else -> null
+            }
+        }
+        for (url in cdns) {
+            Net.client.newCall(okhttp3.Request.Builder().url(url).head().build()).enqueue(object : okhttp3.Callback {
+                override fun onFailure(call: okhttp3.Call, e: java.io.IOException) {}
+                override fun onResponse(call: okhttp3.Call, response: okhttp3.Response) = response.close()
+            })
+        }
+    }
+
+    /**
+     * Danbooru's pages carry no "liked by you": that is asked apart, after the
+     * page is on screen, and the hearts fill in a moment later.
+     */
+    private fun markDanbooruLikes(feed: Feed, posts: List<Post>) {
+        if (logins[Site.Danbooru.code] == null || feed === danFavs) return
+        val ids = posts.filter { it.site == Site.Danbooru.code && !it.isFav }.map { it.id }
+        if (ids.isEmpty()) return
+        viewModelScope.launch {
+            val liked = runCatching { E621.danbooruFaved(ids) }.getOrNull().orEmpty()
+            if (liked.isEmpty()) return@launch
+            for (i in feed.posts.indices) {
+                val p = feed.posts[i]
+                if (p.site == Site.Danbooru.code && p.id in liked && !p.isFav) feed.posts[i] = p.copy(isFav = true)
             }
         }
     }
@@ -891,6 +1023,7 @@ class Hub(app: Application) : AndroidViewModel(app) {
         val first: Int, val offset: Int,
         val under: List<Opened>,
         val site: String,
+        val mixPages: Map<String, Int>, val mixDone: Set<String>,
     )
 
     /** A viewer left open under another: its feed, its page, whether its comments were up. */
@@ -921,6 +1054,7 @@ class Hub(app: Application) : AndroidViewModel(app) {
             main.grid.firstVisibleItemIndex, main.grid.firstVisibleItemScrollOffset,
             under.toList(),
             site,
+            HashMap(main.mixPages), HashSet(main.mixDone),
         ))
         while (history.size > 30) history.removeFirst()
         backDepth = history.size
@@ -948,6 +1082,9 @@ class Hub(app: Application) : AndroidViewModel(app) {
         }?.takeIf { it.first.posts.isNotEmpty() }
         under.clear(); if (viewer != null) under.addAll(s.under)
         main.stale = false
+        main.mixPages.clear(); main.mixPages.putAll(s.mixPages)
+        main.mixDone.clear(); main.mixDone.addAll(s.mixDone)
+        saveTabs()
         if (s.posts.isEmpty()) load(main, reset = true)
         else viewModelScope.launch { runCatching { main.grid.scrollToItem(s.first, s.offset) } }
     }
@@ -1019,13 +1156,18 @@ class Hub(app: Application) : AndroidViewModel(app) {
     }
 
     /** A pool from a post: read on from that post, or see all its pages. */
+    private var poolJob: Job? = null
+
     fun openPool(pool: Pool, from: Post, read: Boolean) {
+        // A second tap while the first loads: the first is dropped, not opened twice.
+        poolJob?.cancel()
+        val openedOn = viewer
         val feed = Feed().apply { site = from.site; ids = pool.posts; order = "" }
         val at = pool.posts.indexOf(from.id).coerceAtLeast(0)
         val n = pool.posts.size
         val title = pool.name
         val note = "$n ${plural(n, "пост", "поста", "постов")}"
-        viewModelScope.launch {
+        poolJob = viewModelScope.launch {
             try {
                 // The pages up to the post, so the viewer can open on it.
                 while (!feed.end && feed.posts.size <= (if (read) at else 0)) {
@@ -1034,9 +1176,13 @@ class Hub(app: Application) : AndroidViewModel(app) {
                     if (feed.page * PAGE >= n) feed.end = true
                     feed.page++
                 }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
             } catch (e: Exception) {
                 say(humanError(e)); return@launch
             }
+            // Left the post meanwhile: the pool is not opened over whatever is there now.
+            if (viewer !== openedOn) return@launch
             if (read) {
                 val i = feed.posts.indexOfFirst { it.id == from.id }.coerceAtLeast(0)
                 if (feed.posts.isNotEmpty()) openOver(feed, i)
@@ -1098,12 +1244,13 @@ class Hub(app: Application) : AndroidViewModel(app) {
                 prefs.edit().putString("user", u).putString("key", k).apply()
                 user = u
                 draftKey = ""
+                sets.clear(); setsLoaded = false
                 favs.tags = "fav:$u"; favs.posts.clear(); favs.error = null
                 main.posts.clear(); main.error = null
                 say("Вы вошли как $u")
             } catch (e: CloudflareChallenge) {
                 loginError = "Сначала пройдите проверку Cloudflare"
-                openCloudflare()
+                openCloudflare(e.site)
             } catch (e: Exception) {
                 loginError = humanError(e)
             } finally {
@@ -1115,16 +1262,33 @@ class Hub(app: Application) : AndroidViewModel(app) {
     fun logout() {
         E621.auth(null, null)
         prefs.edit().remove("user").remove("key").apply()
+        forgetSiteSession(E621.BASE)
         user = null
+        sets.clear(); setsLoaded = false
         favs.posts.clear(); favs.tags = ""
         main.posts.clear(); main.error = null
         say("Вы вышли")
     }
 
+    /**
+     * The site's own sign-in (made in the WebView) goes too: its cookies would
+     * keep every request signed in. Cloudflare's pass stays.
+     */
+    private fun forgetSiteSession(url: String) {
+        val cm = CookieManager.getInstance()
+        val names = cm.getCookie(url).orEmpty().split(';').map { it.substringBefore('=').trim() }
+        for (n in names) if (n.isNotEmpty() && !n.startsWith("cf_") && !n.startsWith("__cf")) {
+            cm.setCookie(url, "$n=; Max-Age=0; Path=/")
+        }
+        cm.flush()
+    }
+
     // --- the WebView ---------------------------------------------------------------
 
-    fun openCloudflare() {
-        if (web == null) web = Web(E621.BASE + "/posts", WebPurpose.Cloudflare)
+    /** Cloudflare's check on the site that asked for it (a [Site.code]). */
+    fun openCloudflare(site: String = "e621") {
+        val s = Site.of(site)
+        if (web == null) web = Web(if (s == Site.E621) E621.BASE + "/posts" else s.base + "/", WebPurpose.Cloudflare, s.code)
     }
 
     fun openKeyPage() {
@@ -1137,7 +1301,9 @@ class Hub(app: Application) : AndroidViewModel(app) {
         CookieManager.getInstance().flush()
         if (was?.purpose == WebPurpose.Cloudflare && solved) {
             say("Проверка пройдена")
-            for (f in listOf(main, favs)) if (f.error != null || f.posts.isEmpty()) {
+            for (f in (listOf(main, favs, danFavs) + feedTabs).distinct()) {
+                if (f.error == null && f.posts.isNotEmpty()) continue
+                if (f !== main && f.cfSite != was.site) continue
                 if (f === favs && user == null) continue
                 load(f, reset = f.posts.isEmpty())
             }
@@ -1158,7 +1324,7 @@ class Hub(app: Application) : AndroidViewModel(app) {
     // --- favourites and likes ----------------------------------------------------------
 
     /** Hearted: in the site's favourites, or liked on the phone where the site keeps none. */
-    fun faved(p: Post) = p.isFav || (!p.source.favs && p.key in likeKeys)
+    fun faved(p: Post) = if (p.source.favs) p.isFav else p.key in likeKeys
 
     fun chooseFavSite(code: String) {
         favSite = code
@@ -1199,9 +1365,8 @@ class Hub(app: Application) : AndroidViewModel(app) {
         val p = feed.posts.getOrNull(index) ?: return
         val s = p.source
         if (!s.favs) {
-            val on = p.key !in likeKeys
-            like(listOf(p), on)
-            feed.posts[index] = p.copy(isFav = on)
+            // Kept in [likeKeys], which every feed reads: no copy of the post to fall behind.
+            like(listOf(p), p.key !in likeKeys)
             return
         }
         if (if (s == Site.E621) user == null else logins[s.code] == null) {
@@ -1220,8 +1385,18 @@ class Hub(app: Application) : AndroidViewModel(app) {
             } catch (e: Exception) {
                 val i = feed.posts.indexOfFirst { it.key == p.key }
                 if (i >= 0) feed.posts[i] = p
-                if (e is CloudflareChallenge) openCloudflare() else say(e.message ?: "Не вышло")
+                if (e is CloudflareChallenge) openCloudflare(e.site) else say(e.message ?: "Не вышло")
             }
+        }
+    }
+
+    /** Outlives the settings screen: leaving it mid-restore still ends in the restart. */
+    fun restoreBackup(uri: android.net.Uri) {
+        val ctx = getApplication<Application>()
+        viewModelScope.launch {
+            runCatching { Backup.read(ctx, uri) }
+                .onSuccess { Backup.restart(ctx) }
+                .onFailure { say(it.message ?: "Не вышло") }
         }
     }
 

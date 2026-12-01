@@ -177,11 +177,7 @@ fun AccountScreen(hub: Hub) {
                     "Восстановить", { restoring = null },
                 ) {
                     restoring = null
-                    scope.launch {
-                        runCatching { Backup.read(ctx, uri) }
-                            .onSuccess { Backup.restart(ctx) }
-                            .onFailure { hub.say(it.message ?: "Не вышло") }
-                    }
+                    hub.restoreBackup(uri)
                 }
             }
         }

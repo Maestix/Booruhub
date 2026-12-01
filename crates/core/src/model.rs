@@ -77,7 +77,7 @@ fn safe() -> String {
 pub const FLAT: &str = "_flat";
 
 /// The categories in the order the app shows them.
-pub const TAG_ORDER: [&str; 8] = ["artist", "copyright", "character", "species", "general", "lore", "meta", "invalid"];
+pub const TAG_ORDER: [&str; 9] = ["artist", "contributor", "copyright", "character", "species", "general", "lore", "meta", "invalid"];
 
 impl Post {
     /// Every tag, whatever category it sits under.
@@ -157,9 +157,15 @@ pub struct Saved {
     pub id: i64,
     pub name: String,
     pub query: String,
-    /// The booru the query runs on.
+    /// The booru the query runs on, or "mix" for several ([`Saved::sites`]).
     #[serde(default = "e621")]
     pub site: String,
+    /// A mixed query's sites, in order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sites: Vec<String>,
+    /// A mixed query's newest post seen, by site: ids mean nothing across sites.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub seen_by: std::collections::BTreeMap<String, u64>,
     #[serde(default = "yes")]
     pub watch: bool,
     #[serde(default)]

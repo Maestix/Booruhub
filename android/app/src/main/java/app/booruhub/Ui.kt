@@ -230,6 +230,7 @@ fun Field(
     leading: ImageVector? = null,
 ) {
     val shape = RoundedCornerShape(16.dp)
+    val focus = androidx.compose.ui.platform.LocalFocusManager.current
     BasicTextField(
         value = value,
         onValueChange = onChange,
@@ -242,7 +243,10 @@ fun Field(
             keyboardType = if (secret) KeyboardType.Password else KeyboardType.Text,
             autoCorrectEnabled = false,
         ),
-        keyboardActions = KeyboardActions(onAny = { onIme() }),
+        // "Next" moves on to the field below; any other key does the field's own thing.
+        keyboardActions = KeyboardActions(onAny = {
+            if (ime == ImeAction.Next) focus.moveFocus(androidx.compose.ui.focus.FocusDirection.Down) else onIme()
+        }),
         modifier = modifier,
         decorationBox = { inner ->
             Row(

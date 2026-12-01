@@ -19,7 +19,15 @@ data class Saved(
     val fresh: Int = 0,
     val checkedAt: Long = 0,
     val site: String = "e621",
+    /** A mixed query's sites ([site] is [MIX]). */
+    val sites: List<String> = emptyList(),
+    /** Where counting stands: the newest post seen, on each site for a mixed query. */
+    val seenKey: String = seenId.toString(),
 )
+
+/** Where a saved query runs, in words: its site, or a mixed one's sites. */
+val Saved.where: String
+    get() = if (site == MIX && sites.isNotEmpty()) sites.joinToString(" + ") { Site.of(it).title } else Site.of(site).title
 
 /** A collection kept on the phone: the posts themselves, so it opens offline. */
 @Immutable
@@ -66,7 +74,9 @@ fun postFromJson(o: JSONObject): Post {
 fun savedFrom(a: JSONArray): List<Saved> = runCatching {
     (0 until a.length()).map { a.getJSONObject(it) }.map {
         Saved(it.getLong("id"), it.optString("name"), it.optString("query"), it.optBoolean("watch", true),
-            it.optLong("seen"), it.optInt("fresh"), it.optLong("checked"), it.optString("site", "e621").ifBlank { "e621" })
+            it.optLong("seen"), it.optInt("fresh"), it.optLong("checked"), it.optString("site", "e621").ifBlank { "e621" },
+            it.optJSONArray("sites")?.let { a -> (0 until a.length()).map { i -> a.optString(i) } }.orEmpty(),
+            it.optLong("seen").toString() + (it.optJSONObject("seen_by")?.toString() ?: ""))
     }
 }.getOrDefault(emptyList())
 

@@ -29,6 +29,22 @@ mod extras;
 /// How long the mixed feed waits for the other sites once one has answered.
 const MIX_GRACE_SECS: u64 = 6;
 
+/// "Popular" on the old Gelbooru API, which has no such sort: the best by
+/// score among about the last week's posts, counted back from the newest id.
+fn recent_window(site: Site) -> u64 {
+    match site {
+        // Measured in December 2026: Rule34 about 9 000 posts a day, Gelbooru about 7 000.
+        Site::Rule34 => 70_000,
+        _ => 50_000,
+    }
+}
+
+/// How long a site's newest post id is taken as it is.
+const NEWEST_FOR: Duration = Duration::from_secs(10 * 60);
+
+/// How old an id kept from an earlier launch may be and still serve.
+const NEWEST_KEPT_FOR: Duration = Duration::from_secs(6 * 60 * 60);
+
 /// What Danbooru's tag-limit answer becomes; `posts` retries on it.
 const DANBOORU_TAG_LIMIT: &str = "Danbooru без Gold ищет не больше двух тегов";
 
@@ -45,6 +61,22 @@ pub fn referer_for(host: &str) -> Option<&'static str> {
         Some("https://danbooru.donmai.us/")
     } else {
         None
+    }
+}
+
+/// The site a file host belongs to, by name, for what an error says.
+pub fn name_for_host(host: &str) -> &str {
+    let on = |d: &str| host == d || host.ends_with(&format!(".{d}"));
+    if on("e621.net") {
+        "e621"
+    } else if on("donmai.us") {
+        "Danbooru"
+    } else if on("gelbooru.com") {
+        "Gelbooru"
+    } else if on("rule34.xxx") {
+        "Rule34"
+    } else {
+        host
     }
 }
 
@@ -94,6 +126,16 @@ impl Site {
         }
     }
 
+    /// The domain its pages and file servers share.
+    fn domain(self) -> &'static str {
+        match self {
+            Site::E621 => "e621.net",
+            Site::Danbooru => "donmai.us",
+            Site::Gelbooru => "gelbooru.com",
+            Site::Rule34 => "rule34.xxx",
+        }
+    }
+
     /// The old Gelbooru API: Gelbooru itself and Rule34.
     fn gel(self) -> bool {
         matches!(self, Site::Gelbooru | Site::Rule34)
@@ -104,13 +146,39 @@ pub struct Boorus {
     pub e621: Arc<Client>,
     /// Danbooru: (name, API key). Gelbooru, Rule34: (user id, API key).
     logins: RwLock<HashMap<Site, (String, String)>>,
+    /// The WebView's cookies for each site but e621: after a Cloudflare check
+    /// there, its `cf_clearance` (tied to the WebView's agent) goes along.
+    cookies: RwLock<HashMap<Site, String>>,
+    /// Each site's newest post id and when it was asked, for "popular" there.
+    newest: std::sync::Mutex<HashMap<Site, (std::time::Instant, u64)>>,
+    /// Where the newest ids are kept between launches, so the first "popular"
+    /// page after a start needs no extra request.
+    newest_file: Option<std::path::PathBuf>,
 }
 
 type Pair = (String, String);
 
 impl Boorus {
     pub fn new(e621: Arc<Client>) -> Self {
-        Self { e621, logins: RwLock::new(HashMap::new()) }
+        Self { e621, logins: RwLock::new(HashMap::new()), cookies: RwLock::new(HashMap::new()), newest: Default::default(), newest_file: None }
+    }
+
+    /// Keeps the newest ids in `dir` across launches.
+    pub fn keeping_in(mut self, dir: &std::path::Path) -> Self {
+        self.newest_file = Some(dir.join("newest.json"));
+        self
+    }
+
+    /// Opens a connection to each site's API ahead of the first request: the
+    /// TLS handshake (slow over a VPN) is then paid while the app draws.
+    pub async fn warm(&self, sites: &[Site]) {
+        // Sent as an API call would be (agent, cookies, login): a bare request
+        // is what Cloudflare takes for a bot.
+        let all = sites.iter().map(|&s| match s {
+            Site::E621 => self.e621.warm_request().send(),
+            _ => self.request(s, Method::HEAD, &format!("{}/", s.api()), None).timeout(Duration::from_secs(10)).send(),
+        });
+        let _ = futures_util::future::join_all(all).await;
     }
 
     /// `{"danbooru": ["name", "key"], ...}` from the app; a site left out is signed out.
@@ -130,18 +198,35 @@ impl Boorus {
         *self.logins.writer() = map;
     }
 
+    /// `{"danbooru": "<cookies>", ...}` from the app's WebView.
+    pub fn set_cookies(&self, v: &Value) {
+        let map: HashMap<Site, String> = v
+            .as_object()
+            .map(|o| o.iter().filter_map(|(code, c)| Some((Site::parse(code)?, c.as_str()?.to_owned()))).filter(|(_, c)| !c.is_empty()).collect())
+            .unwrap_or_default();
+        self.e621.set_file_cookies(map.iter().map(|(s, c)| (s.domain().to_owned(), c.clone())).collect());
+        *self.cookies.writer() = map;
+    }
+
     fn login(&self, site: Site) -> Option<Pair> {
         self.logins.reader().get(&site).cloned()
     }
 
     fn request(&self, site: Site, method: Method, url: &str, auth: Option<Pair>) -> RequestBuilder {
+        // A Cloudflare pass is the cookie and the agent that won it, together;
+        // without one, the app's own agent is what these sites let through.
+        let pass = self.cookies.reader().get(&site).filter(|c| c.contains("cf_clearance=")).cloned();
+        let agent = if pass.is_some() { self.e621.agent() } else { APP_AGENT };
         let mut r = self
             .e621
             .http()
             .request(method, url)
             .timeout(Duration::from_secs(40))
-            .header(header::USER_AGENT, APP_AGENT)
+            .header(header::USER_AGENT, agent)
             .header(header::ACCEPT, "application/json");
+        if let Some(c) = pass {
+            r = r.header(header::COOKIE, c);
+        }
         match (site, auth.or_else(|| self.login(site))) {
             (Site::Danbooru, Some((u, k))) => r = r.basic_auth(u, Some(k)),
             (s, Some((id, key))) if s.gel() => r = r.query(&[("user_id", id), ("api_key", key)]),
@@ -157,10 +242,24 @@ impl Boorus {
     async fn run(&self, site: Site, r: RequestBuilder) -> Result<String> {
         // Named after the site asked: `?` alone would blame e621 for Danbooru's silence.
         let net = |e: reqwest::Error| Error::net(site.name(), e);
-        let resp = r.send().await.map_err(net)?;
+        let again = r.try_clone();
+        let mut resp = r.send().await.map_err(net)?;
+        // Too many requests: asked once more after the pause the site names
+        // (a few seconds at most), then said in plain words.
+        if resp.status().as_u16() == 429
+            && !is_challenge(&resp)
+            && let Some(again) = again
+        {
+            let wait = resp.headers().get("retry-after").and_then(|v| v.to_str().ok()).and_then(|v| v.trim().parse::<u64>().ok()).unwrap_or(2).clamp(1, 5);
+            tokio::time::sleep(Duration::from_secs(wait)).await;
+            resp = again.send().await.map_err(net)?;
+            if resp.status().as_u16() == 429 && !is_challenge(&resp) {
+                return Err(Error::Api(format!("{} просит реже: слишком много запросов — подождите минуту", site.name())));
+            }
+        }
         let status = resp.status();
         if is_challenge(&resp) {
-            return Err(Error::Api(format!("{} просит проверку Cloudflare — попробуйте позже", site.name())));
+            return Err(Error::Cloudflare(site.code()));
         }
         let body = resp.text().await.map_err(net)?;
         // The Gelbooru API says so with a 200 and a JSON string.
@@ -191,7 +290,13 @@ impl Boorus {
     /// One page of a query. `exclude` are the blacklist's plain tags, added as
     /// minus-tags where the site has room for them (not on Danbooru).
     pub async fn posts(&self, site: Site, tags: &str, exclude: &[String], page: u32, limit: u32) -> Result<Vec<Post>> {
-        let q = translate(site, tags, exclude, self.login(site).is_some());
+        let mut q = translate(site, tags, exclude, self.login(site).is_some());
+        if site.gel() && wants_hot(tags) {
+            // Without the newest id, "popular" is the best of all time.
+            if let Some(newest) = self.newest_id(site).await {
+                q = format!("{q} id:>{}", newest.saturating_sub(recent_window(site)));
+            }
+        }
         match site {
             Site::E621 => self.e621.posts(&q, page, limit).await,
             Site::Danbooru => {
@@ -205,6 +310,8 @@ impl Boorus {
                     Err(Error::Api(m)) if m.contains(DANBOORU_TAG_LIMIT) && self.login(site).is_some() => ask(translate(site, tags, exclude, false)).await?,
                     other => other?,
                 };
+                // Which of these are liked is asked apart (`danbooru_faved`), so
+                // the page shows without waiting for a second request.
                 Ok(listed(site, &body, "posts")?.iter().filter_map(danbooru_post).collect())
             }
             Site::Gelbooru | Site::Rule34 => {
@@ -225,18 +332,76 @@ impl Boorus {
         }
     }
 
-    /// Several sites' pages at once, taken in turn. A site that fails is left
-    /// out; only when all fail is it an error.
-    pub async fn mix(&self, sites: &[Site], tags: &str, exclude: &[String], page: u32, limit: u32) -> Result<Vec<Post>> {
-        if sites.is_empty() {
+    /// The site's newest post id, asked at most every few minutes.
+    async fn newest_id(&self, site: Site) -> Option<u64> {
+        if let Some(&(at, id)) = self.newest.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(&site)
+            && at.elapsed() < NEWEST_FOR
+        {
+            return Some(id);
+        }
+        let query = [("page", "dapi".to_owned()), ("s", "post".into()), ("q", "index".into()), ("json", "1".into()), ("limit", "1".into())];
+        // Kept from an earlier launch, and recent enough: a few hours shift a
+        // week's window by little. Taken as fresh for the next few minutes.
+        if let Some((age, id)) = self.newest_kept(site)
+            && age < NEWEST_KEPT_FOR
+        {
+            self.newest.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(site, (std::time::Instant::now(), id));
+            return Some(id);
+        }
+        let body = self.run(site, self.get(site, "/index.php", &query)).await.ok()?;
+        let id = listed(site, &body, "post").ok()?.first().and_then(|o| num(o, "id"))? as u64;
+        self.newest.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(site, (std::time::Instant::now(), id));
+        self.keep_newest(site, id);
+        Some(id)
+    }
+
+    /// The id kept on disk for `site` and how old it is.
+    fn newest_kept(&self, site: Site) -> Option<(Duration, u64)> {
+        let file = self.newest_file.as_ref()?;
+        let all: Value = serde_json::from_slice(&std::fs::read(file).ok()?).ok()?;
+        let entry = all.get(site.code())?.as_array()?;
+        let (at, id) = (entry.first()?.as_u64()?, entry.get(1)?.as_u64()?);
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).ok()?.as_secs();
+        Some((Duration::from_secs(now.saturating_sub(at)), id))
+    }
+
+    fn keep_newest(&self, site: Site, id: u64) {
+        let Some(file) = self.newest_file.as_ref() else { return };
+        let mut all: serde_json::Map<String, Value> =
+            std::fs::read(file).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+        all.insert(site.code().to_owned(), serde_json::json!([now, id]));
+        if let Ok(bytes) = serde_json::to_vec(&all) {
+            let _ = std::fs::write(file, bytes);
+        }
+    }
+
+    /// Danbooru's posts carry no "favourited by you": the signed-in account's
+    /// favourites among them are asked for in one more call (two tags, so
+    /// open without Gold). Without an answer the hearts stay as they were.
+    pub async fn danbooru_faved(&self, ids: &[u64]) -> Result<Vec<u64>> {
+        let Some((name, _)) = self.login(Site::Danbooru) else { return Ok(Vec::new()) };
+        if ids.is_empty() {
             return Ok(Vec::new());
         }
+        let ids = ids.iter().map(u64::to_string).collect::<Vec<_>>().join(",");
+        let query = [("tags", format!("ordfav:{name} id:{ids}")), ("limit", "200".into()), ("only", "id".into())];
+        let body = self.run(Site::Danbooru, self.get(Site::Danbooru, "/posts.json", &query)).await?;
+        Ok(listed(Site::Danbooru, &body, "posts")?.iter().filter_map(|o| num(o, "id")).map(|v| v as u64).collect())
+    }
+
+    /// Several sites' pages at once, taken in turn, each site at its own page.
+    /// A site that fails, or is still silent a few seconds after another
+    /// brought posts, is left out of this round; the second list says which
+    /// sites answered and with how many posts, so the app moves only those on
+    /// (and drops a site that ran dry). Only when all fail is it an error.
+    pub async fn mix(&self, sites: &[(Site, u32)], tags: &str, exclude: &[String], limit: u32) -> Result<(Vec<Post>, Vec<(Site, usize)>)> {
+        if sites.is_empty() {
+            return Ok((Vec::new(), Vec::new()));
+        }
         let each = (limit / sites.len() as u32).max(20);
-        // All sites at once. Once one has answered, the rest get a few seconds
-        // more: a site that hangs is left out of this page instead of holding
-        // the whole feed until its timeout.
         let mut pending: futures_util::stream::FuturesUnordered<_> =
-            sites.iter().enumerate().map(|(i, &s)| async move { (i, self.posts(s, tags, exclude, page, each).await) }).collect();
+            sites.iter().enumerate().map(|(i, &(s, page))| async move { (i, self.posts(s, tags, exclude, page, each).await) }).collect();
         let mut done = Vec::new();
         let mut deadline: Option<tokio::time::Instant> = None;
         loop {
@@ -248,7 +413,9 @@ impl Boorus {
                 },
             };
             let Some((i, r)) = next else { break };
-            if r.is_ok() && deadline.is_none() {
+            // The wait for the slow ones starts with the first posts: sites
+            // that answered "nothing" do not make the rest wait less.
+            if r.as_ref().is_ok_and(|l| !l.is_empty()) && deadline.is_none() {
                 deadline = Some(tokio::time::Instant::now() + Duration::from_secs(MIX_GRACE_SECS));
             }
             done.push((i, r));
@@ -256,10 +423,14 @@ impl Boorus {
         // In the sources' own order, whoever came first.
         done.sort_by_key(|(i, _)| *i);
         let mut lists = Vec::new();
+        let mut answered = Vec::new();
         let mut first_err = None;
-        for (_, r) in done {
+        for (i, r) in done {
             match r {
-                Ok(l) => lists.push(l.into_iter()),
+                Ok(l) => {
+                    answered.push((sites[i].0, l.len()));
+                    lists.push(l.into_iter());
+                }
                 Err(e) => {
                     first_err.get_or_insert(e);
                 }
@@ -280,7 +451,7 @@ impl Boorus {
                 break;
             }
         }
-        Ok(out)
+        Ok((out, answered))
     }
 
     // --- the rest -----------------------------------------------------------------
@@ -455,7 +626,12 @@ impl Boorus {
             Site::Gelbooru | Site::Rule34 => {
                 let query = [("page", "dapi"), ("s", "post"), ("q", "index"), ("json", "1"), ("limit", "1")];
                 let r = self.request(site, Method::GET, &format!("{}/index.php", site.api()), pair).query(&query);
-                self.run(site, r).await.map(drop)
+                // A key being checked is not saved yet: a refusal is about it,
+                // not about a key missing.
+                match self.run(site, r).await {
+                    Err(Error::Api(m)) if m.contains("только с ключом") => Err(Error::Api(format!("{} не принял логин или API-ключ", site.name()))),
+                    other => other.map(drop),
+                }
             }
         }
     }
@@ -481,6 +657,7 @@ pub(crate) fn translate(site: Site, tags: &str, exclude: &[String], logged_in: b
     }
     let mut out: Vec<String> = Vec::new();
     let mut order = None;
+    let mut hot = false;
     let mut any: Vec<&str> = Vec::new();
     // File types gather into one tag each way, so Danbooru counts them once.
     let (mut want, mut skip) = (BTreeSet::new(), BTreeSet::new());
@@ -502,6 +679,7 @@ pub(crate) fn translate(site: Site, tags: &str, exclude: &[String], logged_in: b
         } else if let Some(o) = lower.strip_prefix("order:") {
             if !neg {
                 order = sort(site, o);
+                hot = o == "hot";
             }
         } else if let Some(kind) = lower.strip_prefix("type:") {
             (if neg { &mut skip } else { &mut want }).insert(kind.to_owned());
@@ -536,7 +714,12 @@ pub(crate) fn translate(site: Site, tags: &str, exclude: &[String], logged_in: b
             continue;
         }
         if site == Site::Danbooru {
-            out.push(format!("{sign}filetype:{}", set.iter().cloned().collect::<Vec<_>>().join(",")));
+            // A video there is a webm, an mp4 or an ugoira (zip, played as webm).
+            let mut kinds: BTreeSet<&str> = set.iter().map(String::as_str).collect();
+            if kinds.contains("webm") || kinds.contains("mp4") {
+                kinds.extend(["webm", "mp4", "zip"]);
+            }
+            out.push(format!("{sign}filetype:{}", kinds.into_iter().collect::<Vec<_>>().join(",")));
         } else {
             let mut tags = BTreeSet::new();
             for kind in set {
@@ -555,7 +738,8 @@ pub(crate) fn translate(site: Site, tags: &str, exclude: &[String], logged_in: b
     if let Some(o) = order {
         // Gelbooru sorts its whole site in 15 seconds or more; a bound on the
         // score narrows it to a second, and the top of the list stays the same.
-        if site == Site::Gelbooru && !out.iter().any(|t| !t.starts_with('-') && !t.contains(':')) {
+        // A score typed into the query is the person's own bound: none is added.
+        if site == Site::Gelbooru && !hot && !out.iter().any(|t| (!t.starts_with('-') && !t.contains(':')) || t.trim_start_matches('-').starts_with("score:")) {
             match o.as_str() {
                 "sort:score" => out.push("score:>100".into()),
                 "sort:random" => out.push("score:>5".into()),
@@ -569,6 +753,12 @@ pub(crate) fn translate(site: Site, tags: &str, exclude: &[String], logged_in: b
         }
     }
     out.join(" ")
+}
+
+/// The "popular" tab, unless the person typed an id bound of their own.
+fn wants_hot(tags: &str) -> bool {
+    let words: Vec<String> = tags.split_whitespace().map(str::to_ascii_lowercase).collect();
+    words.iter().any(|t| t == "order:hot") && !words.iter().any(|t| t.trim_start_matches('-').starts_with("id:"))
 }
 
 /// e621's rating letters in `site`'s words; None leaves the tag as typed.
@@ -944,10 +1134,15 @@ mod tests {
         assert_eq!(translate(Site::Danbooru, "cat dog order:hot", &none, true), "cat dog order:rank");
         assert_eq!(translate(Site::Gelbooru, "cat rating:s order:random", &ex, false), "cat -rating:questionable -rating:explicit -gore sort:random");
         // Nothing to narrow a whole-site sort by: a score bound does.
-        assert_eq!(translate(Site::Gelbooru, "order:hot rating:s", &none, false), "-rating:questionable -rating:explicit score:>100 sort:score");
+        assert_eq!(translate(Site::Gelbooru, "order:score rating:s", &none, false), "-rating:questionable -rating:explicit score:>100 sort:score");
+        // "Popular" is narrowed by the recent id window instead (added in `posts`).
+        assert_eq!(translate(Site::Gelbooru, "order:hot", &none, false), "sort:score");
+        assert!(wants_hot("cat order:hot") && !wants_hot("order:hot id:>5") && !wants_hot("order:score"));
         assert_eq!(translate(Site::Gelbooru, "order:random", &none, false), "score:>5 sort:random");
         assert_eq!(translate(Site::Rule34, "-rating:e order:comment_bumped date:week", &none, false), "-rating:explicit");
-        assert_eq!(translate(Site::Danbooru, "-type:webm -type:mp4 -type:gif date:week", &none, false), "age:<1w -filetype:gif,mp4,webm");
+        assert_eq!(translate(Site::Danbooru, "-type:webm -type:mp4 -type:gif date:week", &none, false), "age:<1w -filetype:gif,mp4,webm,zip");
+        assert_eq!(translate(Site::Danbooru, "type:webm", &none, false), "filetype:mp4,webm,zip");
+        assert_eq!(translate(Site::Gelbooru, "score:>10 order:hot", &none, false), "score:>10 sort:score");
         assert_eq!(translate(Site::Gelbooru, "type:webm type:gif", &none, false), "animated_gif video");
         // "Any of" in each site's words.
         assert_eq!(translate(Site::E621, "+femboy ~a ~b", &none, false), "+femboy ~a ~b");

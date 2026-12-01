@@ -104,7 +104,7 @@ private fun strs(a: JSONArray?): List<String> = if (a == null) emptyList() else 
 object E621 {
     const val BASE = "https://e621.net"
 
-    val TAG_ORDER = listOf("artist", "copyright", "character", "species", "general", "lore", "meta", "invalid")
+    val TAG_ORDER = listOf("artist", "contributor", "copyright", "character", "species", "general", "lore", "meta", "invalid")
 
     /** The key under which flat tags wait for their categories. */
     const val FLAT = "_flat"
@@ -145,12 +145,31 @@ object E621 {
     suspend fun posts(site: String, tags: String, exclude: List<String>, page: Int, limit: Int = 60): List<Post> =
         call("posts", "site" to site, "tags" to tags, "exclude" to JSONArray(exclude), "page" to page, "limit" to limit, read = ::postList)
 
-    /** A page of a query on several sites at once, taken in turn. */
-    suspend fun postsMix(sites: List<String>, tags: String, exclude: List<String>, page: Int, limit: Int = 60): List<Post> =
-        call("posts_mix", "sites" to JSONArray(sites), "tags" to tags, "exclude" to JSONArray(exclude), "page" to page, "limit" to limit, read = ::postList)
+    /** A round of a mixed feed: the posts, and how many each site that answered sent. */
+    class MixPage(val posts: List<Post>, val answered: Map<String, Int>)
+
+    /** A page of a query on several sites at once, taken in turn, each site at its own page. */
+    suspend fun postsMix(pages: Map<String, Int>, tags: String, exclude: List<String>, limit: Int = 60): MixPage =
+        call(
+            "posts_mix", "sites" to JSONArray(pages.keys.toList()), "pages" to JSONObject(pages as Map<*, *>),
+            "tags" to tags, "exclude" to JSONArray(exclude), "limit" to limit,
+        ) { ok ->
+            val o = ok as? JSONObject
+            val a = o?.optJSONObject("answered")
+            MixPage(postList(o?.opt("posts")), a?.keys()?.asSequence()?.associateWith { a.optInt(it) }.orEmpty())
+        }
 
     /** Throws unless the site accepts the pair. */
-    suspend fun check(site: String, user: String, key: String) = call("check", "site" to site, "user" to user, "key" to key) {}
+    /** Which of these Danbooru posts the signed-in person liked (asked apart from the page). */
+    suspend fun danbooruFaved(ids: List<Long>): Set<Long> = call("faved", "ids" to JSONArray(ids)) { ok ->
+        val a = ok as? JSONArray ?: return@call emptySet()
+        (0 until a.length()).mapTo(HashSet()) { a.optLong(it) }
+    }
+
+    /** Opens connections to these sites ahead of the first request. */
+    suspend fun warm(sites: List<String>) = call("warm", "sites" to JSONArray(sites)) {}
+
+    suspend fun check(site: String, user: String, key: String) =call("check", "site" to site, "user" to user, "key" to key) {}
 
     suspend fun favorite(site: String, id: Long, on: Boolean) = call("favorite", "site" to site, "id" to id, "on" to on) {}
 

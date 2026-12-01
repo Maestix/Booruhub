@@ -153,8 +153,15 @@ fun SearchScreen(hub: Hub) {
             return
         }
         val text = v.text.removePrefix(MARK)
-        // A space ends a tag, as on the site.
-        if (text.endsWith(" ")) { commit(text); return }
+        // A space ends a tag, as on the site; pasted text with spaces is
+        // several tags, the last one left to type on unless a space ends it.
+        if (text.any { it.isWhitespace() }) {
+            val words = text.split(Regex("\\s+"))
+            val closed = text.last().isWhitespace()
+            for (w in if (closed) words else words.dropLast(1)) if (w.isNotEmpty()) commit(w)
+            setInput(if (closed) "" else words.last())
+            return
+        }
         field = v.copy(selection = TextRange(v.selection.start.coerceAtLeast(1), v.selection.end.coerceAtLeast(1)))
     }
 
@@ -299,7 +306,10 @@ fun SearchScreen(hub: Hub) {
             // A tap opens the card's choices; nothing changes by an extra tap.
             val cards = buildList<Picker> {
                 add(Picker("Рейтинг", RATING_STEPS.map(::ratingLabel), RATING_STEPS.indexOf(hub.ratings)) { hub.chooseRatings(RATING_STEPS[it]) })
-                add(Picker("Порядок", ORDERS.map { it.second }, ORDERS.indexOfFirst { it.first == hub.main.order }) { hub.setOrder(hub.main, ORDERS[it].first) })
+                // The best-of tab is an order too, where the site has one.
+                val orders = if (hasBest(hub.main.site)) ORDERS + ((BEST + "day") to "Лучшее") else ORDERS
+                val at = if (hub.main.order.startsWith(BEST)) orders.lastIndex else orders.indexOfFirst { it.first == hub.main.order }
+                add(Picker("Порядок", orders.map { it.second }, at) { if (it != at) hub.setOrder(hub.main, orders[it].first) })
                 for (f in hub.filters) add(Picker(f.label, f.options.map { it.second }, f.index) { f.index = it })
             }
             for (pair in cards.chunked(2)) {

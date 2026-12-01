@@ -113,6 +113,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.ui.input.pointer.positionChanged
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
@@ -129,6 +130,7 @@ import androidx.media3.common.VideoSize
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.SeekParameters
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import coil3.compose.AsyncImage
 import coil3.compose.AsyncImagePainter
@@ -184,19 +186,25 @@ fun ViewerScreen(hub: Hub, feed: Feed, start: Int) {
     }
     // Prefetch: the next post's picture goes to the disk cache while this one
     // is looked at, so swiping on shows it at once. Swiping away cancels it.
+    // Two posts ahead, so a quick double swipe lands on a loaded one too; a
+    // video's first megabytes go to the video cache, so it starts at once.
     LaunchedEffect(pager.currentPage, loadedPage) {
         if (loadedPage != pager.currentPage) return@LaunchedEffect
-        val next = feed.posts.getOrNull(pager.currentPage + 1) ?: return@LaunchedEffect
-        // A blacklisted post is not fetched ahead: it may never be asked to be seen.
-        if (!feed.local && hub.isBlocked(next)) return@LaunchedEffect
-        val url = (if (next.isVideo) next.thumbUrl else next.viewUrl(hub.original)) ?: return@LaunchedEffect
-        val job = SingletonImageLoader.get(ctx).enqueue(
-            ImageRequest.Builder(ctx).data(url).memoryCachePolicy(CachePolicy.DISABLED).build(),
-        )
+        val ahead = (1..2).mapNotNull { feed.posts.getOrNull(pager.currentPage + it) }
+            // A blacklisted post is not fetched ahead: it may never be asked to be seen.
+            .filter { feed.local || !hub.isBlocked(it) }
+        val jobs = ahead.mapNotNull { next ->
+            val url = (if (next.isVideo) next.thumbUrl else next.viewUrl(hub.original)) ?: return@mapNotNull null
+            SingletonImageLoader.get(ctx).enqueue(
+                ImageRequest.Builder(ctx).data(url).memoryCachePolicy(CachePolicy.DISABLED).build(),
+            )
+        }
+        val video = ahead.firstOrNull()?.takeIf { it.isVideo }?.videoUrl
         try {
+            if (video != null) VideoCache.prefetch(ctx.applicationContext, Players.pick(ctx, video))
             awaitCancellation()
         } finally {
-            job.dispose()
+            jobs.forEach { it.dispose() }
         }
     }
 
@@ -245,7 +253,8 @@ fun ViewerScreen(hub: Hub, feed: Feed, start: Int) {
                 if (page == pager.currentPage) Video(
                     p.videoUrl, above, chrome, hub.seekStep,
                     takeReveal = { revealing.also { revealing = false } },
-                    onPlaying = { playing = it },
+                    // Playing counts as loaded: the posts ahead may be fetched now.
+                    onPlaying = { playing = it; if (it) loadedPage = page },
                 )
                 else Still(p.thumbUrl, null, p.ratio, panel)
             } else {
@@ -321,7 +330,7 @@ fun ViewerScreen(hub: Hub, feed: Feed, start: Int) {
                 sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = false),
                 containerColor = C.Surface,
                 shape = S.sheet,
-            ) { CommentsSheet(p) { hub.openPost(it, fromComments = true) } }
+            ) { CommentsSheet(p, hub.ratings) { hub.openPost(it, fromComments = true) } }
         }
         tagFor?.let { (t, cat) ->
             if (p != null) ModalBottomSheet(
@@ -441,6 +450,8 @@ private fun InfoPanel(
             Column(
                 Modifier
                     .heightIn(max = maxScroll)
+                    // A sideways slip while scrolling the tags stays here, not on the next post.
+                    .pointerInput(Unit) { detectHorizontalDragGestures { change, _ -> change.consume() } }
                     .nestedScroll(pullToFold)
                     .verticalScroll(rememberScrollState())
                     .padding(start = 18.dp, end = 18.dp, top = 2.dp, bottom = 12.dp),
@@ -543,7 +554,7 @@ private fun InfoPanel(
                 Ico(Icons.Download, Color.White, size = 18.dp)
                 Text("Скачать", style = T.card.copy(fontSize = 14.sp, color = Color.White), maxLines = 1)
             }
-            HeartSquare(hub.faved(p)) { hub.toggleFav(feed, index) }
+            HeartSquare(p.key, hub.faved(p)) { hub.toggleFav(feed, index) }
             Square(Icons.Folder, if (hub.colls.any { c -> c.posts.any { it.key == p.key } }) C.Violet300 else C.N300, C.Tint, onCollect)
             Square(Icons.Share, C.N300, C.Tint) {
                 val send = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, p.webUrl)
@@ -576,13 +587,19 @@ private fun Square(icon: androidx.compose.ui.graphics.vector.ImageVector, tint: 
 
 /** The heart: it jumps and throws a ring of sparks when it fills, shrinks a little when it empties. */
 @Composable
-private fun HeartSquare(on: Boolean, onClick: () -> Unit) {
+private fun HeartSquare(post: String, on: Boolean, onClick: () -> Unit) {
     val pop = remember { Animatable(1f) }
     val burst = remember { Animatable(1f) }
-    val was = remember { booleanArrayOf(on) }
-    LaunchedEffect(on) {
-        if (on == was[0]) return@LaunchedEffect
-        was[0] = on
+    // Which post the heart was showing: swiping onto one already liked is no new like.
+    val was = remember { arrayOf<Any>(post, on) }
+    LaunchedEffect(post, on) {
+        if (post != was[0]) {
+            was[0] = post; was[1] = on
+            pop.snapTo(1f); burst.snapTo(1f)
+            return@LaunchedEffect
+        }
+        if (on == was[1]) return@LaunchedEffect
+        was[1] = on
         if (on) {
             launch { burst.snapTo(0f); burst.animateTo(1f, tween(560)) }
             pop.snapTo(0.6f)
@@ -760,22 +777,10 @@ private fun Still(
 @Composable
 private fun Video(url: String, above: Dp, chrome: Boolean, step: Int, takeReveal: () -> Boolean, onPlaying: (Boolean) -> Unit) {
     val ctx = LocalContext.current
-    val player = remember(url) {
-        // When a hardware decoder refuses the stream, try the next one
-        // (down to the software decoder) instead of stopping on a black frame.
-        ExoPlayer.Builder(ctx, DefaultRenderersFactory(ctx).setEnableDecoderFallback(true))
-            .setMediaSourceFactory(DefaultMediaSourceFactory(VideoCache.factory(ctx.applicationContext)))
-            .build()
-            .apply {
-                // Audio focus: a call or music pauses the video instead of playing over it.
-                setAudioAttributes(AudioAttributes.Builder().setUsage(androidx.media3.common.C.USAGE_MEDIA).setContentType(androidx.media3.common.C.AUDIO_CONTENT_TYPE_MOVIE).build(), true)
-                setMediaItem(MediaItem.fromUri(url))
-                repeatMode = Player.REPEAT_MODE_ONE
-                playWhenReady = true
-                prepare()
-            }
-    }
-    DisposableEffect(player) { onDispose { player.release() } }
+    // This video's hold on the shared player; the next video's takes it over.
+    val hold = remember(url) { Any() }
+    val player = remember(url) { Players.take(ctx.applicationContext, hold, url) }
+    DisposableEffect(player, hold) { onDispose { Players.give(hold) } }
     // In the background (Home, another app, the screen off) the video pauses,
     // and plays on when the app comes back if it was playing when it left.
     val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
@@ -814,6 +819,12 @@ private fun Video(url: String, above: Dp, chrome: Boolean, step: Int, takeReveal
             override fun onVideoSizeChanged(size: VideoSize) {
                 if (size.width > 0 && size.height > 0) ratio = size.width * size.pixelWidthHeightRatio / size.height
             }
+            // The shared player may not repeat a size it reported for the video
+            // before: the first frame reads it, so the picture never stays 1 dp.
+            override fun onRenderedFirstFrame() {
+                val size = player.videoSize
+                if (ratio == 0f && size.width > 0 && size.height > 0) ratio = size.width * size.pixelWidthHeightRatio / size.height
+            }
             override fun onPlayerError(error: PlaybackException) {
                 android.util.Log.w("booruhub", "video failed", error)
                 buffering = false
@@ -850,6 +861,9 @@ private fun Video(url: String, above: Dp, chrome: Boolean, step: Int, takeReveal
         takeReveal()
         val end = if (duration > 0) duration else Long.MAX_VALUE
         val to = (player.currentPosition + side * step * 1000L).coerceIn(0L, (end - 200L).coerceAtLeast(0L))
+        // A short jump lands exactly: snapped to a keyframe it could stay put
+        // (booru videos have one every 4–20 s), and its data is mostly loaded.
+        player.setSeekParameters(SeekParameters.EXACT)
         player.seekTo(to); position = to
         seekTotal = if (seekSide == side) seekTotal + step else step
         seekSide = side
@@ -960,7 +974,15 @@ private fun Video(url: String, above: Dp, chrome: Boolean, step: Int, takeReveal
                     value = dragging ?: if (duration > 0) position.toFloat() / duration else 0f,
                     onValueChange = { dragging = it },
                     onValueChangeFinished = {
-                        dragging?.let { player.seekTo((it * duration).toLong()); position = (it * duration).toLong() }
+                        dragging?.let {
+                            // A drag lands on the nearest keyframe. An exact landing
+                            // first downloads and decodes everything from the keyframe
+                            // before it (up to 20 s of video in booru files), which
+                            // looked like the video loading on to the chosen moment.
+                            player.setSeekParameters(SeekParameters.CLOSEST_SYNC)
+                            player.seekTo((it * duration).toLong())
+                            position = (it * duration).toLong()
+                        }
                         dragging = null
                     },
                     colors = SliderDefaults.colors(
@@ -983,14 +1005,15 @@ private fun clock(ms: Long): String {
 
 /** A post's comments, oldest first, as on the site. */
 @Composable
-private fun CommentsSheet(p: Post, onOpen: (Post) -> Unit) {
+private fun CommentsSheet(p: Post, ratings: Set<String>, onOpen: (Post) -> Unit) {
     var list by remember(p.id) { mutableStateOf<List<Comment>?>(null) }
     // Avatars come after the comments, so the text never waits for pictures.
     var avatars by remember(p.id) { mutableStateOf<Map<Long, Post>>(emptyMap()) }
     LaunchedEffect(list) {
         // Only e621 has avatars.
         val users = list?.takeIf { p.site == "e621" }?.map { it.user }?.filter { it > 0 }?.distinct().orEmpty()
-        if (users.isNotEmpty()) avatars = runCatching { E621.avatars(users) }.getOrDefault(emptyMap())
+        // An avatar is a post like any: the rating filter holds for it too.
+        if (users.isNotEmpty()) avatars = runCatching { E621.avatars(users) }.getOrDefault(emptyMap()).filterValues { it.rating in ratings }
     }
     var error by remember(p.id) { mutableStateOf<String?>(null) }
     var attempt by remember(p.id) { mutableIntStateOf(0) }
@@ -1140,4 +1163,74 @@ fun dtext(body: String): AnnotatedString = buildAnnotatedString {
         }
     }
     append(text.substring(at))
+}
+
+/**
+ * One player for every video the viewer shows. Building one (with its
+ * decoders) on each swipe cost a few hundred milliseconds; the next video
+ * now takes the same player over. Let go for half a minute, it is released.
+ */
+@OptIn(UnstableApi::class)
+object Players {
+    private var player: ExoPlayer? = null
+    private var holder: Any? = null
+    private val main = android.os.Handler(android.os.Looper.getMainLooper())
+    private val drop = Runnable {
+        if (holder == null) {
+            player?.release()
+            player = null
+        }
+    }
+
+    /**
+     * The file to play: on mobile data (a metered network), e621's 480p
+     * sample instead of the 720p one, half the size and quicker to start.
+     */
+    fun pick(ctx: android.content.Context, url: String): String {
+        val cm = ctx.getSystemService(android.net.ConnectivityManager::class.java)
+        val metered = runCatching { cm?.isActiveNetworkMetered == true }.getOrDefault(false)
+        return if (metered && url.endsWith("_720p.mp4")) url.removeSuffix("_720p.mp4") + "_480p.mp4" else url
+    }
+
+    fun take(ctx: android.content.Context, who: Any, url: String): ExoPlayer {
+        main.removeCallbacks(drop)
+        val p = player ?: build(ctx).also { player = it }
+        holder = who
+        p.setMediaItem(MediaItem.fromUri(pick(ctx, url)))
+        p.playWhenReady = true
+        p.prepare()
+        return p
+    }
+
+    /** Lets go of the player, unless another video has taken it over already. */
+    fun give(who: Any) {
+        if (holder !== who) return
+        holder = null
+        player?.run { stop(); clearMediaItems() }
+        main.postDelayed(drop, 30_000)
+    }
+
+    private fun build(ctx: android.content.Context): ExoPlayer =
+        // When a hardware decoder refuses the stream, try the next one
+        // (down to the software decoder) instead of stopping on a black frame.
+        ExoPlayer.Builder(ctx, DefaultRenderersFactory(ctx).setEnableDecoderFallback(true))
+            .setMediaSourceFactory(DefaultMediaSourceFactory(VideoCache.factory(ctx)))
+            // Playback starts (and resumes after a seek) on a second of video
+            // instead of the default 2.5: booru files are often 5–10 Mbit/s.
+            .setLoadControl(
+                androidx.media3.exoplayer.DefaultLoadControl.Builder()
+                    .setBufferDurationsMs(
+                        androidx.media3.exoplayer.DefaultLoadControl.DEFAULT_MIN_BUFFER_MS,
+                        androidx.media3.exoplayer.DefaultLoadControl.DEFAULT_MAX_BUFFER_MS,
+                        1_000,
+                        2_000,
+                    )
+                    .build(),
+            )
+            .build()
+            .apply {
+                // Audio focus: a call or music pauses the video instead of playing over it.
+                setAudioAttributes(AudioAttributes.Builder().setUsage(androidx.media3.common.C.USAGE_MEDIA).setContentType(androidx.media3.common.C.AUDIO_CONTENT_TYPE_MOVIE).build(), true)
+                repeatMode = Player.REPEAT_MODE_ONE
+            }
 }

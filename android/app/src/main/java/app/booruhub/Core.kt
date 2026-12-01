@@ -24,6 +24,9 @@ object Core {
     private external fun call(request: String): String
     private external fun cancel(rid: Long)
 
+    /** Where the core asks each site but e621, for the cookies that go with it. */
+    private val API_HOSTS = listOf("danbooru" to "https://danbooru.donmai.us", "gelbooru" to "https://gelbooru.com", "rule34" to "https://api.rule34.xxx")
+
     private val rids = AtomicLong()
     private val io = CoroutineScope(Dispatchers.IO + SupervisorJob())
 
@@ -66,13 +69,18 @@ object Core {
         for ((k, v) in args) req.put(k, v ?: JSONObject.NULL)
         req.put("m", m)
         if (rid > 0) req.put("rid", rid)
-        req.put("cookies", CookieManager.getInstance().getCookie(E621.BASE).orEmpty())
+        val cm = CookieManager.getInstance()
+        req.put("cookies", cm.getCookie(E621.BASE).orEmpty())
+        // The other sites' cookies: a Cloudflare check passed there goes along.
+        req.put("site_cookies", JSONObject().apply {
+            for ((code, url) in API_HOSTS) cm.getCookie(url)?.takeIf { it.isNotBlank() }?.let { put(code, it) }
+        })
         req.put("login", login?.let { org.json.JSONArray(listOf(it.first, it.second)) } ?: JSONObject.NULL)
         req.put("logins", JSONObject().apply { for ((site, pair) in logins) put(site, org.json.JSONArray(listOf(pair.first, pair.second))) })
         val answer = JSONObject(call(req.toString()))
         answer.optJSONObject("err")?.let { err ->
             when (err.optString("kind")) {
-                "cloudflare" -> throw CloudflareChallenge()
+                "cloudflare" -> throw CloudflareChallenge(err.optString("site", "e621").ifBlank { "e621" })
                 "cancelled" -> throw CancellationException("отменено")
             }
             throw ApiError(err.optString("msg", "ошибка ядра"))

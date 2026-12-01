@@ -102,7 +102,10 @@ class MainActivity : ComponentActivity() {
             navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
         )
         setContent { HubTheme { App(hub) } }
-        openFrom(intent)
+        // Recreated (a rotation) or reopened from Recents: the notification's
+        // intent comes back with it, and was opened already.
+        val fromHistory = (intent?.flags ?: 0) and android.content.Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0
+        if (savedInstanceState == null && !fromHistory) openFrom(intent)
     }
 
     override fun onNewIntent(intent: android.content.Intent) {

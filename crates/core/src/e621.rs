@@ -20,9 +20,10 @@ pub const BASE: &str = "https://e621.net";
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
-    /// Cloudflare wants a browser to prove itself: the app opens its WebView.
+    /// Cloudflare wants a browser to prove itself on this site (a
+    /// `Site::code`): the app opens its WebView there.
     #[error("Cloudflare просит проверку")]
-    Cloudflare,
+    Cloudflare(&'static str),
     /// e621 answered, and said no.
     #[error("{0}")]
     Api(String),
@@ -61,13 +62,12 @@ impl From<reqwest::Error> for Error {
 
 pub type Result<T> = std::result::Result<T, Error>;
 
-/// Cloudflare's "prove you are a browser" page instead of an answer.
+/// Cloudflare's "prove you are a browser" page instead of an answer. Cloudflare
+/// marks its challenges with `cf-mitigated: challenge`; its other HTML pages
+/// (a rate limit, a blocked address) are not something a WebView can pass.
 pub(crate) fn is_challenge(resp: &reqwest::Response) -> bool {
-    matches!(resp.status().as_u16(), 403 | 429 | 503) && {
-        let h = resp.headers();
-        let get = |k: &str| h.get(k).and_then(|v| v.to_str().ok()).unwrap_or("").to_ascii_lowercase();
-        get("cf-mitigated") == "challenge" || (get("server").contains("cloudflare") && get("content-type").contains("text/html"))
-    }
+    matches!(resp.status().as_u16(), 403 | 429 | 503)
+        && resp.headers().get("cf-mitigated").and_then(|v| v.to_str().ok()).is_some_and(|v| v.eq_ignore_ascii_case("challenge"))
 }
 
 pub struct Client {
@@ -75,6 +75,9 @@ pub struct Client {
     agent: String,
     auth: RwLock<Option<(String, String)>>,
     cookies: RwLock<String>,
+    /// The other boorus' WebView cookies by their domain ("donmai.us"), for
+    /// their file servers once a Cloudflare check there was passed.
+    file_cookies: RwLock<Vec<(String, String)>>,
 }
 
 impl Client {
@@ -96,11 +99,21 @@ impl Client {
             agent: agent.to_owned(),
             auth: RwLock::new(None),
             cookies: RwLock::new(String::new()),
+            file_cookies: RwLock::new(Vec::new()),
         }
     }
 
     pub fn set_auth(&self, auth: Option<(String, String)>) {
         *self.auth.writer() = auth;
+    }
+
+    /// The WebView's User-Agent, which a Cloudflare pass is tied to.
+    pub(crate) fn agent(&self) -> &str {
+        &self.agent
+    }
+
+    pub(crate) fn set_file_cookies(&self, by_domain: Vec<(String, String)>) {
+        *self.file_cookies.writer() = by_domain;
     }
 
     pub fn set_cookies(&self, cookies: &str) {
@@ -127,6 +140,12 @@ impl Client {
     }
 
     /// The HTTP client the other boorus share.
+    /// A request to e621's front page with the agent and cookies of an API
+    /// call, to open the connection ahead of one.
+    pub(crate) fn warm_request(&self) -> RequestBuilder {
+        self.request(Method::HEAD, "/", None).timeout(Duration::from_secs(10))
+    }
+
     pub(crate) fn http(&self) -> &Http {
         &self.http
     }
@@ -138,7 +157,22 @@ impl Client {
     pub fn file(&self, url: &str, from: u64) -> RequestBuilder {
         let host = reqwest::Url::parse(url).ok().and_then(|u| u.host_str().map(str::to_owned)).unwrap_or_default();
         let ours = host == "e621.net" || host.ends_with(".e621.net");
-        let mut r = self.http.get(url).header(header::USER_AGENT, if ours { self.agent.as_str() } else { crate::boorus::APP_AGENT });
+        // Another booru whose Cloudflare check was passed: its pass cookie, with
+        // the agent that won it.
+        let pass = if ours {
+            None
+        } else {
+            self.file_cookies
+                .reader()
+                .iter()
+                .find(|(d, c)| (host == *d || host.ends_with(&format!(".{d}"))) && c.contains("cf_clearance="))
+                .map(|(_, c)| c.clone())
+        };
+        let agent = if ours || pass.is_some() { self.agent.as_str() } else { crate::boorus::APP_AGENT };
+        let mut r = self.http.get(url).header(header::USER_AGENT, agent);
+        if let Some(c) = pass {
+            r = r.header(header::COOKIE, c);
+        }
         // Gelbooru's CDN sends a file only to a request linked from its site.
         if let Some(referer) = crate::boorus::referer_for(&host) {
             r = r.header(header::REFERER, referer);
@@ -157,7 +191,7 @@ impl Client {
         let resp = r.send().await?;
         let status = resp.status();
         if is_challenge(&resp) {
-            return Err(Error::Cloudflare);
+            return Err(Error::Cloudflare("e621"));
         }
         let body = resp.text().await?;
         if status == StatusCode::UNAUTHORIZED {

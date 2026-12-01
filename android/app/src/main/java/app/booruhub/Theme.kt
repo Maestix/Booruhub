@@ -86,7 +86,7 @@ fun ratingColor(r: String) = when (r) {
 }
 
 fun tagColor(category: String) = when (category) {
-    "artist" -> C.Accent
+    "artist", "contributor" -> C.Accent
     "copyright" -> C.Violet
     "character" -> C.Good
     "species" -> C.Sky
@@ -98,12 +98,13 @@ fun tagColor(category: String) = when (category) {
 
 /** e621's autocomplete gives categories as numbers. */
 fun tagCategory(n: Int) = when (n) {
-    1 -> "artist"; 3 -> "copyright"; 4 -> "character"; 5 -> "species"
+    1 -> "artist"; 2 -> "contributor"; 3 -> "copyright"; 4 -> "character"; 5 -> "species"
     6 -> "invalid"; 7 -> "meta"; 8 -> "lore"; else -> "general"
 }
 
 fun tagCategoryTitle(category: String) = when (category) {
     "artist" -> "АВТОРЫ"
+    "contributor" -> "УЧАСТНИКИ"
     "copyright" -> "ФРАНШИЗЫ"
     "character" -> "ПЕРСОНАЖИ"
     "species" -> "ВИДЫ"

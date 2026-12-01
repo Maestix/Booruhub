@@ -59,7 +59,9 @@ fun WebScreen(hub: Hub, web: Web) {
     var loading by remember { mutableStateOf(true) }
     val cf = web.purpose == WebPurpose.Cloudflare
 
-    BackHandler { hub.closeWeb(solved = cf && WebCookies.has(E621.BASE, "cf_clearance")) }
+    // The site whose check this is, as an origin: its pages are where the check ends.
+    val origin = remember(web.url) { android.net.Uri.parse(web.url).let { "${it.scheme}://${it.host}" } }
+    BackHandler { hub.closeWeb(solved = cf && WebCookies.has(origin, "cf_clearance")) }
 
     Column(Modifier.fillMaxSize().background(C.Bg)) {
         Row(
@@ -109,7 +111,7 @@ fun WebScreen(hub: Hub, web: Web) {
                             if (cf) {
                                 // The site itself has loaded: whatever cookie
                                 // Cloudflare gave, the app has it now.
-                                if (!isChallengeTitle(title) && u.startsWith(E621.BASE)) hub.closeWeb(solved = true)
+                                if (!isChallengeTitle(title) && u.startsWith(origin)) hub.closeWeb(solved = true)
                             } else if (u.contains("api_key")) {
                                 view.evaluateJavascript(KEY_JS) { raw ->
                                     val json = runCatching { JSONTokener(raw).nextValue() as String }.getOrNull() ?: return@evaluateJavascript

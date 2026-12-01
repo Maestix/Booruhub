@@ -83,9 +83,11 @@ object Watch {
         val edit = seen.edit()
         for (q in list.filter { it.watch }) {
             // Opening the query moves its "seen" post on: counting starts again from 0.
-            val before = if (seen.getLong("s.${q.id}", -1L) == q.seenId) seen.getInt("n.${q.id}", 0) else 0
+            // A mixed query's seen posts are by site: the whole of it is compared.
+            val same = seen.getString("k.${q.id}", null)?.let { it == q.seenKey } ?: (seen.getLong("s.${q.id}", -1L) == q.seenId)
+            val before = if (same) seen.getInt("n.${q.id}", 0) else 0
             if (q.fresh > before) notify(ctx, q)
-            edit.putInt("n.${q.id}", q.fresh).putLong("s.${q.id}", q.seenId)
+            edit.putInt("n.${q.id}", q.fresh).putLong("s.${q.id}", q.seenId).putString("k.${q.id}", q.seenKey)
         }
         edit.apply()
     }
@@ -100,7 +102,7 @@ object Watch {
         val note = NotificationCompat.Builder(ctx, CHANNEL)
             .setSmallIcon(R.mipmap.ic_launcher)
             .setContentTitle(q.name)
-            .setContentText("${if (n >= 100) "100+" else "$n"} ${plural(n, "новый пост", "новых поста", "новых постов")} · ${Site.of(q.site).title}")
+            .setContentText("${if (n >= 100) "100+" else "$n"} ${plural(n, "новый пост", "новых поста", "новых постов")} · ${q.where}")
             .setContentIntent(pi)
             .setAutoCancel(true)
             .build()

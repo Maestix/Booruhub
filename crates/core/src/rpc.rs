@@ -36,6 +36,9 @@ pub struct Core {
     rt: tokio::runtime::Runtime,
     /// Requests in flight by rid, so `cancel` can stop them.
     running: Mutex<HashMap<u64, oneshot::Sender<()>>>,
+    /// Cancels that came before their call was registered (the app's IO
+    /// thread had not reached the core yet): the call answers at once.
+    early: Mutex<std::collections::HashSet<u64>>,
     e621: Arc<Client>,
     boorus: Boorus,
     downloads: Downloads,
@@ -97,6 +100,16 @@ fn post_arg(r: &Value, k: &str) -> Result<Option<Post>, Fail> {
     }
 }
 
+/// What a saved query had seen when a check started: its own, and by site.
+type Seen = (u64, std::collections::BTreeMap<String, u64>);
+
+/// The `site` a mixed feed's saved query carries.
+const MIX: &str = "mix";
+
+fn saving(e: std::io::Error) -> Fail {
+    Fail::E621(Error::Api(format!("Не удалось сохранить на телефон: {e}")))
+}
+
 fn to_json<T: serde::Serialize>(v: &T) -> Value {
     serde_json::to_value(v).unwrap_or(Value::Null)
 }
@@ -115,7 +128,8 @@ impl Core {
                 .build()
                 .expect("a tokio runtime starts"),
             running: Mutex::new(HashMap::new()),
-            boorus: Boorus::new(e621.clone()),
+            early: Mutex::new(std::collections::HashSet::new()),
+            boorus: Boorus::new(e621.clone()).keeping_in(dir),
             e621,
             downloads: Downloads::default(),
             saved: Mutex::new(files.load("saved")),
@@ -128,8 +142,16 @@ impl Core {
     /// Stops the request with this rid, if it still runs: its call answers
     /// `cancelled` at once and the HTTP request is dropped mid-flight.
     pub fn cancel(&self, rid: u64) {
-        if let Some(stop) = self.running.guard().remove(&rid) {
+        let mut running = self.running.guard();
+        if let Some(stop) = running.remove(&rid) {
             let _ = stop.send(());
+        } else {
+            let mut early = self.early.guard();
+            // Rids of calls that never come would pile up: keep the latest few.
+            if early.len() > 256 {
+                early.clear();
+            }
+            early.insert(rid);
         }
     }
 
@@ -138,6 +160,9 @@ impl Core {
             Ok(r) => {
                 if let Some(c) = r.get("cookies").and_then(Value::as_str) {
                     self.e621.set_cookies(c);
+                }
+                if let Some(c) = r.get("site_cookies") {
+                    self.boorus.set_cookies(c);
                 }
                 // The app sends its login with every request, so the core
                 // can never hold a stale one: null signs out.
@@ -150,7 +175,14 @@ impl Core {
                 let rid = r.get("rid").and_then(Value::as_u64);
                 let stop = rid.map(|id| {
                     let (tx, rx) = oneshot::channel();
-                    self.running.guard().insert(id, tx);
+                    // Under the same lock as `cancel`, so a cancel lands either
+                    // here or in `early`, never between the two.
+                    let mut running = self.running.guard();
+                    if self.early.guard().remove(&id) {
+                        let _ = tx.send(());
+                    } else {
+                        running.insert(id, tx);
+                    }
                     rx
                 });
                 let answer = self.rt.block_on(async {
@@ -179,12 +211,9 @@ impl Core {
         };
         match answer {
             Ok(v) => json!({ "ok": v }),
+            Err(Fail::E621(Error::Cloudflare(site))) => json!({ "err": { "kind": "cloudflare", "site": site, "msg": "Cloudflare просит проверку" } }),
             Err(Fail::E621(e)) => {
-                let kind = match e {
-                    Error::Cloudflare => "cloudflare",
-                    Error::Api(_) => "api",
-                    Error::Net(_) => "net",
-                };
+                let kind = if matches!(e, Error::Net(_)) { "net" } else { "api" };
                 json!({ "err": { "kind": kind, "msg": e.to_string() } })
             }
             Err(Fail::Bad(msg)) => json!({ "err": { "kind": "bad", "msg": msg } }),
@@ -213,13 +242,28 @@ impl Core {
                 let limit = r.get("limit").and_then(Value::as_u64).unwrap_or(60) as u32;
                 let tags = str_arg(r, "tags")?;
                 let exclude = strings(r, "exclude");
-                let posts = if str_arg(r, "m")? == "posts_mix" {
-                    let sites: Vec<Site> = strings(r, "sites").iter().filter_map(|c| Site::parse(c)).collect();
-                    self.boorus.mix(&sites, tags, &exclude, page, limit).await?
-                } else {
-                    self.boorus.posts(site_arg(r)?, tags, &exclude, page, limit).await?
-                };
-                Ok(self.marked(posts))
+                if str_arg(r, "m")? == "posts_mix" {
+                    // Each site at its own page ("pages": {"e621": 3, ...}); "page" for the rest.
+                    let pages = r.get("pages").and_then(Value::as_object);
+                    let sites: Vec<(Site, u32)> = strings(r, "sites")
+                        .iter()
+                        .filter_map(|c| Some((Site::parse(c)?, pages.and_then(|p| p.get(c)).and_then(Value::as_u64).map_or(page, |p| p as u32))))
+                        .collect();
+                    let (posts, answered) = self.boorus.mix(&sites, tags, &exclude, limit).await?;
+                    let answered: serde_json::Map<String, Value> = answered.into_iter().map(|(s, n)| (s.code().to_owned(), json!(n))).collect();
+                    return Ok(json!({ "posts": self.marked(posts), "answered": answered }));
+                }
+                Ok(self.marked(self.boorus.posts(site_arg(r)?, tags, &exclude, page, limit).await?))
+            }
+            // Which of these Danbooru posts the signed-in person liked.
+            "faved" => {
+                let ids: Vec<u64> = r.get("ids").and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_u64).collect()).unwrap_or_default();
+                Ok(to_json(&self.boorus.danbooru_faved(&ids).await?))
+            }
+            "warm" => {
+                let sites: Vec<Site> = strings(r, "sites").iter().filter_map(|c| Site::parse(c)).collect();
+                self.boorus.warm(&sites).await;
+                Ok(Value::Null)
             }
             "favorite" => {
                 let on = r.get("on").and_then(Value::as_bool).unwrap_or(true);
@@ -305,38 +349,42 @@ impl Core {
             "saved_import" => {
                 if !self.files.exists("saved") {
                     let list: Vec<Saved> = serde_json::from_value(r.get("list").cloned().unwrap_or_default()).unwrap_or_default();
-                    self.write_saved(|s| *s = list);
+                    self.write_saved(|s| *s = list)?;
                 }
                 Ok(self.saved_json())
             }
             "saved_replace" => {
                 let list: Vec<Saved> = serde_json::from_value(r.get("list").cloned().unwrap_or_default()).map_err(|_| bad("list"))?;
-                self.write_saved(|s| *s = list);
+                self.write_saved(|s| *s = list)?;
                 Ok(self.saved_json())
             }
             "saved_add" => {
+                let mixed = r.get("site").and_then(Value::as_str) == Some(MIX);
+                let sites: Vec<String> = if mixed { strings(r, "sites").into_iter().filter(|c| Site::parse(c).is_some()).collect() } else { Vec::new() };
                 let q = Saved {
                     id: now_ms(),
                     name: str_arg(r, "name")?.to_owned(),
                     query: str_arg(r, "query")?.to_owned(),
-                    site: site_arg(r)?.code().to_owned(),
+                    site: if mixed { MIX.to_owned() } else { site_arg(r)?.code().to_owned() },
+                    sites,
+                    seen_by: Default::default(),
                     watch: true,
                     seen: 0,
                     fresh: 0,
                     checked: 0,
                 };
-                self.write_saved(|s| s.insert(0, q));
+                self.write_saved(|s| s.insert(0, q))?;
                 Ok(self.saved_json())
             }
             "saved_remove" => {
                 let id = int_arg(r, "id")?;
-                self.write_saved(|s| s.retain(|q| q.id != id));
+                self.write_saved(|s| s.retain(|q| q.id != id))?;
                 Ok(self.saved_json())
             }
             "saved_watch" => {
                 let id = int_arg(r, "id")?;
                 let on = r.get("on").and_then(Value::as_bool).unwrap_or(true);
-                self.write_saved(|s| s.iter_mut().filter(|q| q.id == id).for_each(|q| q.watch = on));
+                self.write_saved(|s| s.iter_mut().filter(|q| q.id == id).for_each(|q| q.watch = on))?;
                 Ok(self.saved_json())
             }
             "saved_check" => {
@@ -348,15 +396,22 @@ impl Core {
                 let id = int_arg(r, "id")?;
                 let rating = r.get("rating").and_then(Value::as_str).unwrap_or("");
                 let q = self.saved.guard().iter().find(|q| q.id == id).cloned().ok_or_else(|| bad("id"))?;
-                let newest = self.newest(&q, rating).await?;
-                if newest > 0 {
+                let mut newest = Vec::new();
+                for site in Self::targets(&q) {
+                    newest.push((site, self.newest(site, &q, rating).await?));
+                }
+                if newest.iter().any(|(_, n)| *n > 0) {
                     self.write_saved(|s| {
                         s.iter_mut().filter(|q| q.id == id).for_each(|q| {
-                            q.seen = newest;
+                            for &(site, n) in &newest {
+                                if n > 0 {
+                                    Self::set_seen(q, site, n);
+                                }
+                            }
                             q.fresh = 0;
                             q.checked = now_ms();
                         })
-                    });
+                    })?;
                 }
                 Ok(self.saved_json())
             }
@@ -366,13 +421,13 @@ impl Core {
             "colls_import" => {
                 if !self.files.exists("collections") {
                     let list: Vec<Coll> = serde_json::from_value(r.get("list").cloned().unwrap_or_default()).unwrap_or_default();
-                    self.write_colls(|c| *c = list);
+                    self.write_colls(|c| *c = list)?;
                 }
                 Ok(self.colls_json())
             }
             "colls_replace" => {
                 let list: Vec<Coll> = serde_json::from_value(r.get("list").cloned().unwrap_or_default()).map_err(|_| bad("list"))?;
-                self.write_colls(|c| *c = list);
+                self.write_colls(|c| *c = list)?;
                 Ok(self.colls_json())
             }
             "coll_add" => {
@@ -381,12 +436,12 @@ impl Core {
                 self.write_colls(|c| {
                     let color = c.len() as u32 % COLL_COLORS;
                     c.push(Coll { id: now_ms(), name, color, updated: now_ms(), posts: first.into_iter().collect() });
-                });
+                })?;
                 Ok(self.colls_json())
             }
             "coll_remove" => {
                 let id = int_arg(r, "id")?;
-                self.write_colls(|c| c.retain(|x| x.id != id));
+                self.write_colls(|c| c.retain(|x| x.id != id))?;
                 Ok(self.colls_json())
             }
             "coll_toggle" => {
@@ -403,7 +458,7 @@ impl Core {
                         }
                         x.updated = now_ms();
                     }
-                });
+                })?;
                 Ok(self.colls_json())
             }
             "coll_put" => {
@@ -424,7 +479,7 @@ impl Core {
                         }
                         x.updated = now_ms();
                     }
-                });
+                })?;
                 Ok(self.colls_json())
             }
             // Stands in for a slow network call in the tests.
@@ -457,10 +512,12 @@ impl Core {
         to_json(&*self.saved.guard())
     }
 
-    fn write_saved(&self, change: impl FnOnce(&mut Vec<Saved>)) {
+    /// Changes the list and writes it down; a list that could not be written
+    /// is an error the app shows, not a change that quietly vanishes later.
+    fn write_saved(&self, change: impl FnOnce(&mut Vec<Saved>)) -> Result<(), Fail> {
         let mut s = self.saved.guard();
         change(&mut s);
-        self.files.save("saved", &*s);
+        self.files.save("saved", &*s).map_err(saving)
     }
 
     /// The query a watch asks: the saved one with the rating filter, newest
@@ -470,12 +527,32 @@ impl Core {
         q.query.split_whitespace().filter(|t| !t.to_ascii_lowercase().starts_with("order:")).chain(rating.split_whitespace()).collect::<Vec<_>>().join(" ")
     }
 
-    fn site_of(q: &Saved) -> Site {
-        Site::parse(&q.site).unwrap_or(Site::E621)
+    /// The sites a query runs on: its own, or a mixed one's list.
+    fn targets(q: &Saved) -> Vec<Site> {
+        if q.site == MIX {
+            let list: Vec<Site> = q.sites.iter().filter_map(|c| Site::parse(c)).collect();
+            if !list.is_empty() {
+                return list;
+            }
+        }
+        vec![Site::parse(&q.site).unwrap_or(Site::E621)]
     }
 
-    async fn newest(&self, q: &Saved, rating: &str) -> Result<u64, Error> {
-        let posts = self.boorus.posts(Self::site_of(q), &Self::base(q, rating), &[], 1, 1).await?;
+    /// The newest post seen on `site`.
+    fn seen(q: &Saved, site: Site) -> u64 {
+        if q.site == MIX { q.seen_by.get(site.code()).copied().unwrap_or(0) } else { q.seen }
+    }
+
+    fn set_seen(q: &mut Saved, site: Site, id: u64) {
+        if q.site == MIX {
+            q.seen_by.insert(site.code().to_owned(), id);
+        } else {
+            q.seen = id;
+        }
+    }
+
+    async fn newest(&self, site: Site, q: &Saved, rating: &str) -> Result<u64, Error> {
+        let posts = self.boorus.posts(site, &Self::base(q, rating), &[], 1, 1).await?;
         Ok(posts.first().map_or(0, |p| p.id))
     }
 
@@ -483,21 +560,32 @@ impl Core {
         let mut next = q.clone();
         // Never checked: today's newest post is where counting starts. A query
         // checked before with nothing found stays at 0, and its first posts count.
-        if q.seen == 0 && q.checked == 0 {
-            next.seen = self.newest(q, rating).await.ok()?;
-            next.fresh = 0;
-        } else {
-            next.fresh = match Self::site_of(q) {
-                Site::E621 => {
-                    let tags = format!("{} id:>{}", Self::base(q, rating), q.seen);
-                    self.e621.posts(&tags, 1, 100).await.ok()?.len() as u32
-                }
+        let first = q.checked == 0;
+        next.fresh = 0;
+        // A mixed query's site that does not answer keeps its count where it
+        // was; only when none answers is the check a failure.
+        let mut answered = false;
+        for site in Self::targets(q) {
+            let seen = Self::seen(q, site);
+            if first && seen == 0 {
+                let Ok(newest) = self.newest(site, q, rating).await else { continue };
+                Self::set_seen(&mut next, site, newest);
+                answered = true;
+                continue;
+            }
+            let got = match site {
+                Site::E621 => self.e621.posts(&format!("{} id:>{seen}", Self::base(q, rating)), 1, 100).await,
                 // Danbooru counts id:> against its two tags: count the newest page here instead.
-                site => {
-                    let posts = self.boorus.posts(site, &Self::base(q, rating), &[], 1, 100).await.ok()?;
-                    posts.iter().filter(|p| p.id > q.seen).count() as u32
-                }
+                site => self.boorus.posts(site, &Self::base(q, rating), &[], 1, 100).await,
             };
+            let Ok(posts) = got else { continue };
+            answered = true;
+            // What the blacklist hides is nothing new to see.
+            let rules = self.rules.reader();
+            next.fresh += posts.iter().filter(|p| p.id > seen && !rules.blocks(p)).count() as u32;
+        }
+        if !answered {
+            return None;
         }
         next.checked = now_ms();
         Some(next)
@@ -511,14 +599,15 @@ impl Core {
         let now = now_ms();
         let due: Vec<Saved> = self.saved.guard().iter().filter(|q| q.watch && only.map_or(now - q.checked > FRESH_FOR_MS, |id| q.id == id)).cloned().collect();
         for pair in due.chunks(2) {
-            let checks = pair.iter().map(|q| async move { self.check_one(q, rating).await.map(|next| (next, q.seen)) });
-            let results: Vec<(Saved, u64)> = futures_util::future::join_all(checks).await.into_iter().flatten().collect();
-            self.write_saved(|s| {
+            let checks = pair.iter().map(|q| async move { self.check_one(q, rating).await.map(|next| (next, (q.seen, q.seen_by.clone()))) });
+            let results: Vec<(Saved, Seen)> = futures_util::future::join_all(checks).await.into_iter().flatten().collect();
+            let _ = self.write_saved(|s| {
                 for (next, was) in results {
                     // Opened (saved_open) while the check ran: what it marked stays.
-                    if let Some(q) = s.iter_mut().find(|q| q.id == next.id && q.seen == was) {
+                    if let Some(q) = s.iter_mut().find(|q| q.id == next.id && q.seen == was.0 && q.seen_by == was.1) {
                         // Keep what the person changed meanwhile; take the counts.
                         q.seen = next.seen;
+                        q.seen_by = next.seen_by;
                         q.fresh = next.fresh;
                         q.checked = next.checked;
                     }
@@ -533,10 +622,10 @@ impl Core {
         to_json(&*self.colls.guard())
     }
 
-    fn write_colls(&self, change: impl FnOnce(&mut Vec<Coll>)) {
+    fn write_colls(&self, change: impl FnOnce(&mut Vec<Coll>)) -> Result<(), Fail> {
         let mut c = self.colls.guard();
         change(&mut c);
-        self.files.save("collections", &*c);
+        self.files.save("collections", &*c).map_err(saving)
     }
 }
 
@@ -603,6 +692,10 @@ mod tests {
         let v: Value = serde_json::from_str(&answer).unwrap();
         assert_eq!(v["err"]["kind"], "cancelled");
         assert!(started.elapsed() < std::time::Duration::from_secs(2));
+        // A cancel that comes before its call still stops it.
+        c.cancel(77);
+        let v: Value = serde_json::from_str(&c.call(r#"{"m":"sleep","ms":10000,"rid":77}"#)).unwrap();
+        assert_eq!(v["err"]["kind"], "cancelled");
         // A call without a rid, or one not cancelled, is unaffected.
         assert!(ok(c.call(r#"{"m":"sleep","ms":10,"rid":43}"#)).is_null());
         let _ = std::fs::remove_dir_all(dir);

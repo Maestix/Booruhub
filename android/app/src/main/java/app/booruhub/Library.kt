@@ -189,8 +189,8 @@ fun SavedScreen(hub: Hub) {
                     }
                     Text(q.query.ifBlank { "все посты" }, style = T.mono.copy(fontSize = 11.sp, color = C.N500))
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Box(Modifier.size(14.dp).clip(RoundedCornerShape(5.dp)).background(Site.of(q.site).color))
-                        Text("${Site.of(q.site).title} · ${if (q.watch) ago(q.checkedAt) else "не слежу"}", style = T.mono.copy(fontSize = 10.5.sp, color = C.N600))
+                        Box(Modifier.size(14.dp).clip(RoundedCornerShape(5.dp)).background(Site.of(q.sites.firstOrNull() ?: q.site).color))
+                        Text("${q.where} · ${if (q.watch) ago(q.checkedAt) else "не слежу"}", style = T.mono.copy(fontSize = 10.5.sp, color = C.N600))
                     }
                 }
             }

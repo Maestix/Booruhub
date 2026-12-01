@@ -51,14 +51,26 @@ import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
 import coil3.request.ImageRequest
 
-/** Loads once per post; null while it comes, the error's words if it fails. */
+/** What the panel fetched lately, so folding and unfolding it asks nothing again. */
+private object Fetched {
+    private val map = object : LinkedHashMap<String, Any?>(64, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Any?>?) = size > 64
+    }
+
+    @Synchronized fun get(key: String): Any? = map[key]
+    @Synchronized fun put(key: String, value: Any?) { map[key] = value }
+}
+
+/** Loads once per post (and keeps it a while); null while it comes, the error's words if it fails. */
+@Suppress("UNCHECKED_CAST")
 @Composable
-private fun <T> rememberFetch(key: Any, fetch: suspend () -> T): Pair<T?, String?> {
-    var got by remember(key) { mutableStateOf<T?>(null) }
+private fun <T> rememberFetch(key: String, fetch: suspend () -> T): Pair<T?, String?> {
+    var got by remember(key) { mutableStateOf(Fetched.get(key) as T?) }
     var error by remember(key) { mutableStateOf<String?>(null) }
     LaunchedEffect(key) {
+        if (got != null) return@LaunchedEffect
         try {
-            got = fetch()
+            got = fetch().also { Fetched.put(key, it) }
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -72,7 +84,7 @@ private fun <T> rememberFetch(key: Any, fetch: suspend () -> T): Pair<T?, String
 @Composable
 fun FamilyStrip(hub: Hub, p: Post) {
     if (!p.inFamily) return
-    val (fetched, error) = rememberFetch(p.key) { E621.family(p) }
+    val (fetched, error) = rememberFetch("family/${p.key}") { E621.family(p) }
     // The blacklist holds here too: hidden posts go, the rest of the blocked blur.
     val family = fetched?.filter { it.key == p.key || !(hub.blockHide && hub.isBlocked(it)) }
     Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
@@ -115,7 +127,7 @@ fun FamilyStrip(hub: Hub, p: Post) {
 fun PoolCards(hub: Hub, p: Post) {
     // e621 names its pools in the post; Danbooru is asked; the old API has none.
     if (!(p.site == "e621" && p.pools.isNotEmpty()) && p.site != "danbooru") return
-    val (pools, _) = rememberFetch(p.key) { E621.pools(p) }
+    val (pools, _) = rememberFetch("pools/${p.key}") { E621.pools(p) }
     for (pool in pools.orEmpty()) {
         val at = pool.posts.indexOf(p.id)
         Row(
@@ -152,7 +164,7 @@ fun PoolCards(hub: Hub, p: Post) {
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun TagSheet(hub: Hub, site: String, tag: String, category: String, onClose: () -> Unit) {
-    val (wiki, error) = rememberFetch("$site/$tag") { E621.wiki(site, tag) }
+    val (wiki, error) = rememberFetch("wiki/$site/$tag") { E621.wiki(site, tag) }
     val color = if (category.isEmpty()) C.Violet300 else tagColor(category)
     Column(
         Modifier
@@ -174,8 +186,10 @@ fun TagSheet(hub: Hub, site: String, tag: String, category: String, onClose: () 
         }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             SheetAction("Искать", C.Violet, Modifier.weight(1f)) { onClose(); hub.search(tag, on = site, keepMix = true) }
-            SheetAction("+ к запросу", C.Sky, Modifier.weight(1f)) { onClose(); hub.search(hub.main.tags + " " + tag, on = site, keepMix = true) }
-            SheetAction("− исключить", C.Bad, Modifier.weight(1f)) { onClose(); hub.search(hub.main.tags + " -" + tag, on = site, keepMix = true) }
+            // The tab's query is this post's only when the tab searches its site.
+            val base = hub.main.tags.takeIf { hub.main.site == site || (hub.main.site == MIX && site in hub.main.mix) }.orEmpty()
+            SheetAction("+ к запросу", C.Sky, Modifier.weight(1f)) { onClose(); hub.search("$base $tag", on = site, keepMix = true) }
+            SheetAction("− исключить", C.Bad, Modifier.weight(1f)) { onClose(); hub.search("$base -$tag", on = site, keepMix = true) }
         }
         when {
             error != null -> Text(error, style = T.small.copy(color = C.N500))
