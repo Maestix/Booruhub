@@ -481,7 +481,9 @@ impl Core {
 
     async fn check_one(&self, q: &Saved, rating: &str) -> Option<Saved> {
         let mut next = q.clone();
-        if q.seen == 0 {
+        // Never checked: today's newest post is where counting starts. A query
+        // checked before with nothing found stays at 0, and its first posts count.
+        if q.seen == 0 && q.checked == 0 {
             next.seen = self.newest(q, rating).await.ok()?;
             next.fresh = 0;
         } else {
@@ -507,13 +509,14 @@ impl Core {
     /// two requests a second.
     async fn check_saved(&self, only: Option<i64>, rating: &str) {
         let now = now_ms();
-        let due: Vec<Saved> =
-            self.saved.lock().unwrap().iter().filter(|q| q.watch && only.map_or(now - q.checked > FRESH_FOR_MS, |id| q.id == id)).cloned().collect();
+        let due: Vec<Saved> = self.saved.guard().iter().filter(|q| q.watch && only.map_or(now - q.checked > FRESH_FOR_MS, |id| q.id == id)).cloned().collect();
         for pair in due.chunks(2) {
-            let results: Vec<Saved> = futures_util::future::join_all(pair.iter().map(|q| self.check_one(q, rating))).await.into_iter().flatten().collect();
+            let checks = pair.iter().map(|q| async move { self.check_one(q, rating).await.map(|next| (next, q.seen)) });
+            let results: Vec<(Saved, u64)> = futures_util::future::join_all(checks).await.into_iter().flatten().collect();
             self.write_saved(|s| {
-                for next in results {
-                    if let Some(q) = s.iter_mut().find(|q| q.id == next.id) {
+                for (next, was) in results {
+                    // Opened (saved_open) while the check ran: what it marked stays.
+                    if let Some(q) = s.iter_mut().find(|q| q.id == next.id && q.seen == was) {
                         // Keep what the person changed meanwhile; take the counts.
                         q.seen = next.seen;
                         q.fresh = next.fresh;

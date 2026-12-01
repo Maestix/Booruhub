@@ -298,6 +298,22 @@ private fun SortTabs(hub: Hub, feed: Feed) {
     }
 }
 
+/**
+ * A picture request that is unreadable when [blurred]. Compose's blur works
+ * from Android 12 on; below that it does nothing, so the picture is fetched
+ * 12 pixels wide and stretched, which blurs it just as well.
+ */
+fun maybeBlurred(ctx: android.content.Context, url: String?, blurred: Boolean): ImageRequest =
+    ImageRequest.Builder(ctx).data(url).apply {
+        if (blurred && android.os.Build.VERSION.SDK_INT < 31) {
+            size(12)
+            memoryCacheKey("blur:$url")
+        }
+    }.build()
+
+/** The blur that goes with [maybeBlurred]. */
+fun Modifier.blurredIf(blurred: Boolean): Modifier = if (blurred) blur(28.dp) else this
+
 /** Width over height of the file, held to a range a column can show. */
 private fun Post.tileRatio(): Float = ratio.takeIf { it > 0f }?.coerceIn(0.5f, 1.8f) ?: 0.78f
 
@@ -322,11 +338,11 @@ fun Thumb(
         val url = p.thumbUrl
         if (url != null) {
             AsyncImage(
-                model = ImageRequest.Builder(ctx).data(url).build(),
+                model = maybeBlurred(ctx, url, blurred),
                 contentDescription = null,
                 contentScale = ContentScale.Crop,
                 // A blacklisted post, when shown at all, is blurred past recognition.
-                modifier = Modifier.fillMaxSize().then(if (blurred) Modifier.blur(28.dp) else Modifier),
+                modifier = Modifier.fillMaxSize().blurredIf(blurred),
             )
         } else {
             Text(

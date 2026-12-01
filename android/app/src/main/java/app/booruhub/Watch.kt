@@ -34,9 +34,15 @@ object Watch {
     private const val JOB = 7021
     const val EXTRA_SAVED = "saved"
 
-    fun schedule(ctx: Context, on: Boolean) {
+    /**
+     * Turns the hourly check on or off. With [ifMissing] it only puts the job
+     * back when it is gone: a force-stop cancels a package's jobs, and the app
+     * calls this on every start so the switch in settings stays true.
+     */
+    fun schedule(ctx: Context, on: Boolean, ifMissing: Boolean = false) {
         val js = ctx.getSystemService(JobScheduler::class.java) ?: return
         if (!on) { js.cancel(JOB); return }
+        if (ifMissing && js.getPendingJob(JOB) != null) return
         js.schedule(
             JobInfo.Builder(JOB, ComponentName(ctx, WatchJob::class.java))
                 .setPeriodic(TimeUnit.HOURS.toMillis(1), TimeUnit.MINUTES.toMillis(20))
@@ -76,9 +82,10 @@ object Watch {
         val seen = ctx.getSharedPreferences("watch", Context.MODE_PRIVATE)
         val edit = seen.edit()
         for (q in list.filter { it.watch }) {
-            val before = seen.getInt("n.${q.id}", 0)
+            // Opening the query moves its "seen" post on: counting starts again from 0.
+            val before = if (seen.getLong("s.${q.id}", -1L) == q.seenId) seen.getInt("n.${q.id}", 0) else 0
             if (q.fresh > before) notify(ctx, q)
-            edit.putInt("n.${q.id}", q.fresh)
+            edit.putInt("n.${q.id}", q.fresh).putLong("s.${q.id}", q.seenId)
         }
         edit.apply()
     }

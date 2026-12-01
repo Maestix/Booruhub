@@ -66,7 +66,12 @@ impl Boorus {
     /// The notes on a post's picture.
     pub async fn notes(&self, site: Site, post: u64) -> Result<Vec<Note>> {
         let note = |x: Option<i64>, y: Option<i64>, w: Option<i64>, h: Option<i64>, body: &str| {
-            let body = unescape(&strip_tags(&body.replace("<br>", "\n").replace("<br/>", "\n").replace("<br />", "\n")));
+            // e621's notes are DText typed by people ("<3" included); the others are HTML.
+            let body = if site == Site::E621 {
+                body.to_owned()
+            } else {
+                unescape(&strip_tags(&body.replace("<br>", "\n").replace("<br/>", "\n").replace("<br />", "\n")))
+            };
             Some(Note { x: x?, y: y?, w: w?, h: h?, body: body.trim().to_owned() }).filter(|n| !n.body.is_empty())
         };
         match site {

@@ -115,7 +115,7 @@ object Downloads {
     }
 
     private fun persist() {
-        val a = JSONArray(items.filter { it.state == DlState.Done }.takeLast(500).map {
+        val a = JSONArray(items.filter { it.state == DlState.Done }.take(500).map {
             JSONObject().put("id", it.postId).put("file", it.file).put("url", it.url).put("thumb", it.thumb ?: "")
                 .put("video", it.isVideo).put("site", it.site).put("size", it.total).put("uri", it.uri ?: "").put("at", it.finishedAt)
         })

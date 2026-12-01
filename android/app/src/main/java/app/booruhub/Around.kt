@@ -72,7 +72,9 @@ private fun <T> rememberFetch(key: Any, fetch: suspend () -> T): Pair<T?, String
 @Composable
 fun FamilyStrip(hub: Hub, p: Post) {
     if (!p.inFamily) return
-    val (family, error) = rememberFetch(p.key) { E621.family(p) }
+    val (fetched, error) = rememberFetch(p.key) { E621.family(p) }
+    // The blacklist holds here too: hidden posts go, the rest of the blocked blur.
+    val family = fetched?.filter { it.key == p.key || !(hub.blockHide && hub.isBlocked(it)) }
     Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
         Kicker(if (p.parent > 0) "СВЯЗАННЫЕ · ВЕРСИИ И СТРАНИЦЫ" else "У ПОСТА ЕСТЬ ВЕРСИИ")
         when {
@@ -91,11 +93,12 @@ fun FamilyStrip(hub: Hub, p: Post) {
                                 hub.openOver(Feed().apply { posts.addAll(family); local = true; end = true; site = p.site }, i)
                             },
                     ) {
+                        val blocked = !here && hub.isBlocked(q)
                         AsyncImage(
-                            model = ImageRequest.Builder(LocalContext.current).data(q.previewUrl).build(),
+                            model = maybeBlurred(LocalContext.current, q.previewUrl, blocked),
                             contentDescription = null,
                             contentScale = ContentScale.Crop,
-                            modifier = Modifier.fillMaxSize(),
+                            modifier = Modifier.fillMaxSize().blurredIf(blocked),
                         )
                         if (q.id == (if (p.parent > 0) p.parent else p.id) && family.size > 1) {
                             Badge("ОСН", C.Violet, Modifier.align(Alignment.TopStart).padding(3.dp))

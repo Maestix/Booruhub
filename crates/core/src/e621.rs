@@ -33,7 +33,10 @@ pub enum Error {
 
 impl Error {
     /// A request to `site` that got no answer, said in the words the app shows.
-    pub(crate) fn net(site: &str, e: &reqwest::Error) -> Self {
+    pub(crate) fn net(site: &str, e: reqwest::Error) -> Self {
+        // The URL goes: Gelbooru's and Rule34's carry the API key in their query,
+        // and this text reaches toasts and the log.
+        let e = e.without_url();
         let text = format!("{e:?}");
         Error::Net(if text.contains("dns error") || text.contains("failed to lookup") {
             format!("Нет сети: {site} не находится")
@@ -52,7 +55,7 @@ pub(crate) fn garbled(site: &str) -> Error {
 
 impl From<reqwest::Error> for Error {
     fn from(e: reqwest::Error) -> Self {
-        Self::net("e621", &e)
+        Self::net("e621", e)
     }
 }
 

@@ -29,6 +29,9 @@ mod extras;
 /// How long the mixed feed waits for the other sites once one has answered.
 const MIX_GRACE_SECS: u64 = 6;
 
+/// What Danbooru's tag-limit answer becomes; `posts` retries on it.
+const DANBOORU_TAG_LIMIT: &str = "Danbooru без Gold ищет не больше двух тегов";
+
 pub const APP_AGENT: &str = concat!("booruhub/", env!("CARGO_PKG_VERSION"), " (Android)");
 
 /// The site page a booru's file servers expect to be linked from: without
@@ -153,7 +156,7 @@ impl Boorus {
 
     async fn run(&self, site: Site, r: RequestBuilder) -> Result<String> {
         // Named after the site asked: `?` alone would blame e621 for Danbooru's silence.
-        let net = |e: reqwest::Error| Error::net(site.name(), &e);
+        let net = |e: reqwest::Error| Error::net(site.name(), e);
         let resp = r.send().await.map_err(net)?;
         let status = resp.status();
         if is_challenge(&resp) {
@@ -175,7 +178,7 @@ impl Boorus {
                 .and_then(|v| v.get("message").or(v.get("reason")).and_then(Value::as_str).map(str::to_owned))
                 .filter(|r| !r.is_empty());
             return Err(Error::Api(match reason {
-                Some(r) if r.contains("more than 2 tags") => "Danbooru без Gold ищет не больше двух тегов".into(),
+                Some(r) if r.contains("more than 2 tags") => DANBOORU_TAG_LIMIT.into(),
                 Some(r) => format!("{} ответил {}: {r}", site.name(), status.as_u16()),
                 None => format!("{} ответил {}", site.name(), status.as_u16()),
             }));
@@ -192,16 +195,16 @@ impl Boorus {
         match site {
             Site::E621 => self.e621.posts(&q, page, limit).await,
             Site::Danbooru => {
-                let body = self
-                    .run(
-                        site,
-                        self.get(
-                            site,
-                            "/posts.json",
-                            &[("page", if q.contains("random:") { "1".into() } else { page.to_string() }), ("tags", q), ("limit", limit.min(200).to_string())],
-                        ),
-                    )
-                    .await?;
+                let ask = |q: String| {
+                    let pg = if q.contains("random:") { "1".into() } else { page.to_string() };
+                    self.run(site, self.get(site, "/posts.json", &[("page", pg), ("tags", q), ("limit", limit.min(200).to_string())]))
+                };
+                // A login lets the sort ride on two tags only with Gold, which the
+                // key does not tell: on the tag-limit answer, ask again without it.
+                let body = match ask(q).await {
+                    Err(Error::Api(m)) if m.contains(DANBOORU_TAG_LIMIT) && self.login(site).is_some() => ask(translate(site, tags, exclude, false)).await?,
+                    other => other?,
+                };
                 Ok(listed(site, &body, "posts")?.iter().filter_map(danbooru_post).collect())
             }
             Site::Gelbooru | Site::Rule34 => {
@@ -691,7 +694,11 @@ fn danbooru_post(o: &Value) -> Option<Post> {
         },
         _ => (None, ext),
     };
-    let sample = if video.is_some() { variant("720x720") } else { large.or_else(|| variant("720x720")) };
+    // The file saved is the one the extension names: for an ugoira, the webm.
+    let file = if ext == "webm" && video.is_some() && file.as_deref().is_some_and(|f| f.ends_with(".zip")) { video.clone() } else { file };
+    // An animated GIF has no smaller "large" copy: Danbooru gives the original
+    // there, which a grid of them would download and animate in full.
+    let sample = if video.is_some() || ext == "gif" { variant("720x720") } else { large.or_else(|| variant("720x720")) };
     let mut tags = Map::new();
     for (cat, key) in [
         ("artist", "tag_string_artist"),
@@ -813,7 +820,8 @@ fn unescape(s: &str) -> String {
     while let Some(i) = rest.find('&') {
         out.push_str(&rest[..i]);
         rest = &rest[i..];
-        let Some(end) = rest[..rest.len().min(12)].find(';') else {
+        // Bytes, not chars: slicing the str at 12 could cut a character in two.
+        let Some(end) = rest.as_bytes().iter().take(12).position(|&b| b == b';') else {
             out.push('&');
             rest = &rest[1..];
             continue;
@@ -955,6 +963,23 @@ mod tests {
         assert_eq!(listed(Site::Gelbooru, r#"{"post":[{"id":1}]}"#, "post").unwrap().len(), 1);
         let e = listed(Site::Danbooru, "<html>Down for maintenance</html>", "posts").unwrap_err();
         assert!(e.to_string().starts_with("Danbooru"), "{e}");
+    }
+
+    #[test]
+    fn unescape_survives_text_after_an_ampersand() {
+        assert_eq!(unescape("Wow &amp; 😍😍"), "Wow & 😍😍");
+        assert_eq!(unescape("a & привет мир"), "a & привет мир");
+        assert_eq!(unescape("&#1087;&lt;3"), "п<3");
+    }
+
+    #[test]
+    fn danbooru_ugoira_saves_its_webm_and_gifs_show_a_still() {
+        let ugoira = serde_json::json!({ "id": 1, "file_ext": "zip", "file_url": "https://cdn/a.zip", "large_file_url": "https://cdn/a.webm" });
+        let p = danbooru_post(&ugoira).unwrap();
+        assert_eq!((p.ext.as_str(), p.file.as_deref()), ("webm", Some("https://cdn/a.webm")));
+        let gif = serde_json::json!({ "id": 2, "file_ext": "gif", "file_url": "https://cdn/b.gif", "large_file_url": "https://cdn/b.gif",
+            "media_asset": { "variants": [{ "type": "720x720", "url": "https://cdn/b.webp" }] } });
+        assert_eq!(danbooru_post(&gif).unwrap().sample.as_deref(), Some("https://cdn/b.webp"));
     }
 
     #[test]

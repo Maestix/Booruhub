@@ -121,6 +121,7 @@ import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.media3.common.AudioAttributes
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
@@ -142,6 +143,8 @@ fun ViewerScreen(hub: Hub, feed: Feed, start: Int) {
     var tagFor by remember { mutableStateOf<Pair<String, String>?>(null) }
     var showNotes by remember { mutableStateOf(true) }
     var panel by remember { mutableStateOf(0) }
+    // Blacklisted posts the person chose to see in this viewer.
+    val revealed = remember { androidx.compose.runtime.mutableStateListOf<String>() }
     // A picture zoomed in gets the whole screen: the bar and the panel step aside.
     var zoomed by remember { mutableStateOf(false) }
     // The page whose full picture has arrived; only then is the next one fetched.
@@ -184,6 +187,8 @@ fun ViewerScreen(hub: Hub, feed: Feed, start: Int) {
     LaunchedEffect(pager.currentPage, loadedPage) {
         if (loadedPage != pager.currentPage) return@LaunchedEffect
         val next = feed.posts.getOrNull(pager.currentPage + 1) ?: return@LaunchedEffect
+        // A blacklisted post is not fetched ahead: it may never be asked to be seen.
+        if (!feed.local && hub.isBlocked(next)) return@LaunchedEffect
         val url = (if (next.isVideo) next.thumbUrl else next.viewUrl(hub.original)) ?: return@LaunchedEffect
         val job = SingletonImageLoader.get(ctx).enqueue(
             ImageRequest.Builder(ctx).data(url).memoryCachePolicy(CachePolicy.DISABLED).build(),
@@ -218,6 +223,23 @@ fun ViewerScreen(hub: Hub, feed: Feed, start: Int) {
     ) {
         HorizontalPager(pager, beyondViewportPageCount = 1, key = { feed.posts.getOrNull(it)?.key ?: it }) { page ->
             val p = feed.posts.getOrNull(page) ?: return@HorizontalPager
+            // A blacklisted post (kept blurred in the grid) stays blurred here
+            // until asked for, and nothing of it loads in full before that.
+            if (!feed.local && hub.isBlocked(p) && p.key !in revealed) {
+                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    AsyncImage(
+                        model = maybeBlurred(ctx, p.thumbUrl, true),
+                        contentDescription = null,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize().blurredIf(true),
+                    )
+                    Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Text("В чёрном списке", style = T.card)
+                        GhostButton("Показать", { revealed.add(p.key) }, color = C.Violet)
+                    }
+                }
+                return@HorizontalPager
+            }
             if (p.isVideo && p.videoUrl != null) {
                 val above = with(density) { panel.toDp() }
                 if (page == pager.currentPage) Video(
@@ -745,6 +767,8 @@ private fun Video(url: String, above: Dp, chrome: Boolean, step: Int, takeReveal
             .setMediaSourceFactory(DefaultMediaSourceFactory(VideoCache.factory(ctx.applicationContext)))
             .build()
             .apply {
+                // Audio focus: a call or music pauses the video instead of playing over it.
+                setAudioAttributes(AudioAttributes.Builder().setUsage(androidx.media3.common.C.USAGE_MEDIA).setContentType(androidx.media3.common.C.AUDIO_CONTENT_TYPE_MOVIE).build(), true)
                 setMediaItem(MediaItem.fromUri(url))
                 repeatMode = Player.REPEAT_MODE_ONE
                 playWhenReady = true
@@ -752,6 +776,24 @@ private fun Video(url: String, above: Dp, chrome: Boolean, step: Int, takeReveal
             }
     }
     DisposableEffect(player) { onDispose { player.release() } }
+    // In the background (Home, another app, the screen off) the video pauses,
+    // and plays on when the app comes back if it was playing when it left.
+    val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
+    DisposableEffect(player, lifecycle) {
+        var resume = false
+        val watcher = androidx.lifecycle.LifecycleEventObserver { _, event ->
+            when (event) {
+                androidx.lifecycle.Lifecycle.Event.ON_STOP -> {
+                    resume = player.playWhenReady
+                    player.pause()
+                }
+                androidx.lifecycle.Lifecycle.Event.ON_START -> if (resume) player.play()
+                else -> {}
+            }
+        }
+        lifecycle.addObserver(watcher)
+        onDispose { lifecycle.removeObserver(watcher) }
+    }
 
     var playing by remember(player) { mutableStateOf(true) }
     var buffering by remember(player) { mutableStateOf(true) }
@@ -807,7 +849,7 @@ private fun Video(url: String, above: Dp, chrome: Boolean, step: Int, takeReveal
     fun seek(side: Int) {
         takeReveal()
         val end = if (duration > 0) duration else Long.MAX_VALUE
-        val to = (player.currentPosition + side * step * 1000L).coerceIn(0L, end - 200L)
+        val to = (player.currentPosition + side * step * 1000L).coerceIn(0L, (end - 200L).coerceAtLeast(0L))
         player.seekTo(to); position = to
         seekTotal = if (seekSide == side) seekTotal + step else step
         seekSide = side
@@ -850,6 +892,8 @@ private fun Video(url: String, above: Dp, chrome: Boolean, step: Int, takeReveal
     ) {
         AndroidView(
             factory = { TextureView(it).also { tv -> player.setVideoTextureView(tv) } },
+            // The screen stays on while the video plays, as in any player.
+            update = { it.keepScreenOn = playing && failed == null },
             modifier = if (ratio > 0f) Modifier.aspectRatio(ratio) else Modifier.size(1.dp),
         )
         when {
