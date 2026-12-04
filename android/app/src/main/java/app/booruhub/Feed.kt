@@ -23,6 +23,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.foundation.background
 import androidx.compose.ui.graphics.Color
 import androidx.compose.foundation.layout.IntrinsicSize
@@ -56,6 +57,7 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
@@ -484,9 +486,30 @@ private fun TabsSheet(hub: Hub, onClose: () -> Unit) {
         containerColor = C.Surface,
         shape = S.sheet,
     ) {
+        // With many tabs, a quick swipe up ran the list to its end and handed
+        // the rest of the swipe to the sheet, which bounced up and back: with
+        // a few swipes in a row it shook. The list keeps what is left of a
+        // swipe up; a swipe down still reaches the sheet, to close it.
+        val keepUp = remember {
+            object : androidx.compose.ui.input.nestedscroll.NestedScrollConnection {
+                override fun onPostScroll(
+                    consumed: androidx.compose.ui.geometry.Offset,
+                    available: androidx.compose.ui.geometry.Offset,
+                    source: androidx.compose.ui.input.nestedscroll.NestedScrollSource,
+                ) = if (available.y < 0f) available.copy(x = 0f) else androidx.compose.ui.geometry.Offset.Zero
+
+                override suspend fun onPostFling(consumed: androidx.compose.ui.unit.Velocity, available: androidx.compose.ui.unit.Velocity) =
+                    if (available.y < 0f) available.copy(x = 0f) else androidx.compose.ui.unit.Velocity.Zero
+            }
+        }
+        // Short of the status bar, so the list scrolls inside the sheet
+        // instead of the sheet reaching the top.
+        val most = (androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp * 0.85f).dp
         Column(
             Modifier
                 .fillMaxWidth()
+                .heightIn(max = most)
+                .nestedScroll(keepUp)
                 .verticalScroll(rememberScrollState())
                 .padding(start = 16.dp, end = 16.dp, bottom = 20.dp)
                 .windowInsetsPadding(WindowInsets.navigationBars),
