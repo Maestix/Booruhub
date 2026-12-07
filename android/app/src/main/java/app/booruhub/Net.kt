@@ -159,3 +159,10 @@ object WebCookies : CookieJar {
 class CloudflareChallenge(val site: String = "e621") : IOException("Cloudflare challenge")
 
 class ApiError(message: String) : IOException(message)
+
+/**
+ * Battery saver is on: what is fetched ahead (pictures, the next video,
+ * thumbnails) shrinks, and videos play from the smaller file.
+ */
+fun saving(ctx: android.content.Context): Boolean =
+    runCatching { ctx.getSystemService(android.os.PowerManager::class.java)?.isPowerSaveMode == true }.getOrDefault(false)

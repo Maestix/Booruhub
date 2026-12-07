@@ -188,9 +188,11 @@ fun ViewerScreen(hub: Hub, feed: Feed, start: Int) {
     // is looked at, so swiping on shows it at once. Swiping away cancels it.
     // Two posts ahead, so a quick double swipe lands on a loaded one too; a
     // video's first megabytes go to the video cache, so it starts at once.
+    // With battery saver on, only the next picture, and no video.
     LaunchedEffect(pager.currentPage, loadedPage) {
         if (loadedPage != pager.currentPage) return@LaunchedEffect
-        val ahead = (1..2).mapNotNull { feed.posts.getOrNull(pager.currentPage + it) }
+        val saver = saving(ctx)
+        val ahead = (1..if (saver) 1 else 2).mapNotNull { feed.posts.getOrNull(pager.currentPage + it) }
             // A blacklisted post is not fetched ahead: it may never be asked to be seen.
             .filter { feed.local || !hub.isBlocked(it) }
         val jobs = ahead.mapNotNull { next ->
@@ -199,7 +201,7 @@ fun ViewerScreen(hub: Hub, feed: Feed, start: Int) {
                 ImageRequest.Builder(ctx).data(url).memoryCachePolicy(CachePolicy.DISABLED).build(),
             )
         }
-        val video = ahead.firstOrNull()?.takeIf { it.isVideo }?.videoUrl
+        val video = ahead.firstOrNull()?.takeIf { it.isVideo && !saver }?.videoUrl
         try {
             if (video != null) VideoCache.prefetch(ctx.applicationContext, Players.pick(ctx, video))
             awaitCancellation()
@@ -834,10 +836,14 @@ private fun Video(url: String, above: Dp, chrome: Boolean, step: Int, takeReveal
         player.addListener(listener)
         onDispose { player.removeListener(listener) }
     }
-    LaunchedEffect(player) {
+    // The clock and the slider are only on screen with the controls: the time
+    // is read four times a second while they show and the video plays, once
+    // when either changes, and not at all otherwise (no wakeups on a pause).
+    LaunchedEffect(player, chrome, playing, buffering) {
         while (true) {
             position = player.currentPosition
             duration = player.duration.coerceAtLeast(0L)
+            if (!chrome || !playing) break
             delay(250)
         }
     }
@@ -1183,13 +1189,14 @@ object Players {
     }
 
     /**
-     * The file to play: on mobile data (a metered network), e621's 480p
-     * sample instead of the 720p one, half the size and quicker to start.
+     * The file to play: on mobile data (a metered network) or with battery
+     * saver on, e621's 480p sample instead of the 720p one, half the size,
+     * quicker to start and cheaper to decode.
      */
     fun pick(ctx: android.content.Context, url: String): String {
         val cm = ctx.getSystemService(android.net.ConnectivityManager::class.java)
         val metered = runCatching { cm?.isActiveNetworkMetered == true }.getOrDefault(false)
-        return if (metered && url.endsWith("_720p.mp4")) url.removeSuffix("_720p.mp4") + "_480p.mp4" else url
+        return if ((metered || saving(ctx)) && url.endsWith("_720p.mp4")) url.removeSuffix("_720p.mp4") + "_480p.mp4" else url
     }
 
     fun take(ctx: android.content.Context, who: Any, url: String): ExoPlayer {

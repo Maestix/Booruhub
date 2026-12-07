@@ -94,11 +94,12 @@ fun FeedScreen(
     }
     // Thumbnails a couple of screens below the last one shown go to the disk
     // cache ahead, so a quick scroll finds them there instead of grey tiles.
+    // With battery saver on, less than half a screen's worth.
     val ctx = androidx.compose.ui.platform.LocalContext.current
     LaunchedEffect(feed, hub.columns) {
         val asked = HashSet<String>()
         val jobs = ArrayDeque<coil3.request.Disposable>()
-        val ahead = hub.columns * 8
+        val ahead = hub.columns * if (saving(ctx)) 3 else 8
         try {
             androidx.compose.runtime.snapshotFlow { feed.grid.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1 }
                 .collect { last ->

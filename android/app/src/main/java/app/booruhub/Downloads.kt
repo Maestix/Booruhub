@@ -89,6 +89,13 @@ object Downloads {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private var polling: Job? = null
+
+    /**
+     * The app is on screen. In the background nobody watches the progress:
+     * the core is asked every 5 seconds instead of twice a second, only to
+     * put finished files in the gallery.
+     */
+    @Volatile var shown = true
     private lateinit var app: Context
 
     /** Where a file grows while it downloads, so a pause can resume it. */
@@ -158,7 +165,7 @@ object Downloads {
         if (polling?.isActive == true) return
         polling = scope.launch {
             while (items.any { it.state == DlState.Queued || it.state == DlState.Running }) {
-                delay(500)
+                delay(if (shown) 500 else 5_000)
                 val list = withContext(Dispatchers.IO) { runCatching { Core.request("dl_status") as? JSONArray }.getOrNull() } ?: continue
                 for (i in 0 until list.length()) {
                     val st = list.getJSONObject(i)

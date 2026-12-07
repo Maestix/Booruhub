@@ -93,6 +93,16 @@ class BooruApp : Application(), SingletonImageLoader.Factory {
 }
 
 class MainActivity : ComponentActivity() {
+    override fun onStart() {
+        super.onStart()
+        Downloads.shown = true
+    }
+
+    override fun onStop() {
+        Downloads.shown = false
+        super.onStop()
+    }
+
     private val hub: Hub by viewModels()
 
     override fun onCreate(savedInstanceState: Bundle?) {

@@ -25,9 +25,9 @@ import java.util.concurrent.TimeUnit
 
 /**
  * New posts in watched saved queries, while the app is closed: the system
- * runs [WatchJob] about once an hour when there is a network, the core counts
- * what is new (as the saved-queries screen does), and each query with more
- * than last time gets a notification that opens it.
+ * runs [WatchJob] about once an hour when there is a network and the battery
+ * is not low, the core counts what is new (as the saved-queries screen does),
+ * and each query with more than last time gets a notification that opens it.
  */
 object Watch {
     private const val CHANNEL = "watch"
@@ -42,11 +42,14 @@ object Watch {
     fun schedule(ctx: Context, on: Boolean, ifMissing: Boolean = false) {
         val js = ctx.getSystemService(JobScheduler::class.java) ?: return
         if (!on) { js.cancel(JOB); return }
-        if (ifMissing && js.getPendingJob(JOB) != null) return
+        // A job scheduled by an older version (without the battery condition) is replaced.
+        if (ifMissing && js.getPendingJob(JOB)?.isRequireBatteryNotLow == true) return
         js.schedule(
             JobInfo.Builder(JOB, ComponentName(ctx, WatchJob::class.java))
                 .setPeriodic(TimeUnit.HOURS.toMillis(1), TimeUnit.MINUTES.toMillis(20))
                 .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY)
+                // On a low battery the check waits until the phone charges.
+                .setRequiresBatteryNotLow(true)
                 .setPersisted(true)
                 .build(),
         )
