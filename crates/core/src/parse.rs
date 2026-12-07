@@ -104,8 +104,11 @@ fn new_shape(o: &Value, tags: Option<Value>) -> Option<Post> {
         size: whole(meta, "size"),
         rating: s(o, "rating").unwrap_or_else(|| "s".into()),
         score: stats.get("score").map(|v| int(v, "total")).unwrap_or(0),
+        up: stats.get("score").map(|v| int(v, "up").abs()).unwrap_or(0),
+        down: stats.get("score").map(|v| int(v, "down").abs()).unwrap_or(0),
         favs: int(stats, "fav_count"),
         fav: stats.get("is_favorited").and_then(Value::as_bool).unwrap_or(false),
+        vote: int(stats, "vote").signum(),
         comments: int(stats, "comment_count"),
         about: s(o, "description").unwrap_or_default(),
         tags,
@@ -131,6 +134,8 @@ fn old_shape(o: &Value, tags: Option<Value>) -> Option<Post> {
         size: whole(file, "size"),
         rating: s(o, "rating").unwrap_or_else(|| "s".into()),
         score: o.get("score").map(|v| int(v, "total")).unwrap_or(0),
+        up: o.get("score").map(|v| int(v, "up").abs()).unwrap_or(0),
+        down: o.get("score").map(|v| int(v, "down").abs()).unwrap_or(0),
         favs: int(o, "fav_count"),
         fav: o.get("is_favorited").and_then(Value::as_bool).unwrap_or(false),
         comments: int(o, "comment_count"),
@@ -157,6 +162,30 @@ fn family(o: &Value) -> Post {
     }
 }
 
+/// e621's answer to a vote.
+#[derive(Debug, PartialEq)]
+pub struct Voted {
+    pub score: i64,
+    /// Votes for and against, counted up from 0; `None` if the answer leaves them out.
+    pub up: Option<i64>,
+    pub down: Option<i64>,
+    /// The vote that now stands, if the answer names it.
+    pub vote: Option<i64>,
+}
+
+/// e621's answer to a vote: `{"score": total, "up", "down", "our_score"}`
+/// (the score may also come as `{"total": n, "up", "down"}`).
+pub fn vote(body: &str) -> Option<Voted> {
+    let v: Value = serde_json::from_str(body).ok()?;
+    let score = v.get("score")?;
+    let (total, counts) = match score {
+        Value::Object(_) => (int(score, "total"), score),
+        n => (n.as_i64()?, &v),
+    };
+    let count = |k: &str| counts.get(k).and_then(Value::as_i64).map(i64::abs);
+    Some(Voted { score: total, up: count("up"), down: count("down"), vote: v.get("our_score").and_then(Value::as_i64).map(i64::signum) })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -167,7 +196,7 @@ mod tests {
         "sample":{"jpg":"https://s/s.jpg","webp":"https://s/s.webp"},
         "video":{"has":true,"variants":{"mp4":{"url":"https://s/alt.mp4"}},
                  "samples":{"480p":{"url":"https://s/480.mp4"},"720p":{"url":"https://s/720.mp4"}}}},
-        "stats":{"score":{"total":18},"fav_count":24,"is_favorited":false},
+        "stats":{"score":{"up":20,"down":-2,"total":18},"fav_count":24,"is_favorited":false,"vote":1},
         "rating":"e","tags":["fox","solo"]}]"#;
 
     const OLD: &str = r#"{"posts":[{"id":1,"file":{"url":"https://s/f.png","ext":"png","width":10,"height":20,"size":5},
@@ -181,9 +210,20 @@ mod tests {
         assert_eq!(p.id, 6874802);
         assert_eq!(p.video.as_deref(), Some("https://s/720.mp4"));
         assert_eq!(p.sample.as_deref(), Some("https://s/s.webp"));
-        assert_eq!((p.w, p.h, p.size, p.score, p.favs), (1080, 1080, 19472226, 18, 24));
+        assert_eq!((p.w, p.h, p.size, p.score, p.favs, p.vote), (1080, 1080, 19472226, 18, 24, 1));
+        assert_eq!((p.up, p.down), (20, 2));
         assert_eq!(p.all_tags().collect::<Vec<_>>(), ["fox", "solo"]);
         assert!(p.tags.contains_key(FLAT));
+    }
+
+    #[test]
+    fn reads_a_vote_answer() {
+        let v = vote(r#"{"score":17,"up":20,"down":-3,"our_score":-1}"#).unwrap();
+        assert_eq!(v, Voted { score: 17, up: Some(20), down: Some(3), vote: Some(-1) });
+        let v = vote(r#"{"score":{"total":5,"up":6,"down":-1},"our_score":0}"#).unwrap();
+        assert_eq!(v, Voted { score: 5, up: Some(6), down: Some(1), vote: Some(0) });
+        assert_eq!(vote(r#"{"score":5}"#).unwrap(), Voted { score: 5, up: None, down: None, vote: None });
+        assert_eq!(vote("<html>"), None);
     }
 
     #[test]

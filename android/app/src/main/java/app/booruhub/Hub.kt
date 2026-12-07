@@ -1361,6 +1361,45 @@ class Hub(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch(Dispatchers.IO) { prefs.edit().putString("likes", all.toString()).apply() }
     }
 
+    /** Votes being sent, by post: a second tap waits for the first answer. */
+    private val voting = HashSet<String>()
+
+    /**
+     * Votes a post up ([dir] 1) or down (-1); the same way again takes the
+     * vote back. The score moves at once, then takes e621's answer.
+     */
+    fun vote(feed: Feed, index: Int, dir: Int) {
+        val p = feed.posts.getOrNull(index) ?: return
+        if (p.source != Site.E621) return
+        if (user == null) { say("Голосовать — после входа в e621"); return }
+        if (!voting.add(p.key)) return
+        val undo = p.vote == dir
+        val next = if (undo) 0 else dir
+        fun put(post: Post) {
+            val i = feed.posts.indexOfFirst { it.key == p.key }
+            if (i >= 0) feed.posts[i] = post
+        }
+        // The old vote leaves its side, the new one joins its own.
+        val guess = p.copy(
+            vote = next,
+            score = p.score - p.vote + next,
+            up = p.up - (if (p.vote == 1) 1 else 0) + (if (next == 1) 1 else 0),
+            down = p.down - (if (p.vote == -1) 1 else 0) + (if (next == -1) 1 else 0),
+        )
+        put(guess)
+        viewModelScope.launch {
+            try {
+                val v = E621.vote(p.site, p.id, dir, undo)
+                put(guess.copy(vote = v.vote, score = v.score, up = v.up ?: guess.up, down = v.down ?: guess.down))
+            } catch (e: Exception) {
+                put(p)
+                if (e is CloudflareChallenge) openCloudflare(e.site) else say(e.message ?: "Не вышло")
+            } finally {
+                voting.remove(p.key)
+            }
+        }
+    }
+
     fun toggleFav(feed: Feed, index: Int) {
         val p = feed.posts.getOrNull(index) ?: return
         val s = p.source

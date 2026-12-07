@@ -482,7 +482,12 @@ private fun InfoPanel(
 
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                     Stat(p.rating.uppercase(), ratingColor(p.rating), ratingColor(p.rating).copy(alpha = 0.14f))
-                    Stat("↑ ${p.score}")
+                    if (p.source == Site.E621) {
+                        VoteChip(1, p.up, p.vote == 1) { hub.vote(feed, index, 1) }
+                        VoteChip(-1, p.down, p.vote == -1) { hub.vote(feed, index, -1) }
+                    } else {
+                        Stat("↑ ${p.score}")
+                    }
                     if (p.source.favs) Stat("♡ ${p.favCount}")
                     if (p.size > 0) Stat(size(p.size))
                     Spacer(Modifier.weight(1f))
@@ -576,6 +581,29 @@ private val NOT_ARTISTS = setOf("conditional_dnp", "sound_warning", "epilepsy_wa
 private fun Stat(text: String, color: Color = C.Text.copy(alpha = 0.7f), bg: Color = Color(0x0FFFFFFF)) {
     Box(Modifier.clip(RoundedCornerShape(8.dp)).background(bg).padding(horizontal = 9.dp, vertical = 5.dp)) {
         Text(text, style = T.mono.copy(fontSize = 11.sp, color = color, fontWeight = FontWeight.SemiBold), maxLines = 1)
+    }
+}
+
+/**
+ * One side of e621's vote: how many voted this way, the whole chip a button.
+ * Lit (green for, red against) when it is the person's own vote.
+ */
+@Composable
+private fun VoteChip(dir: Int, count: Int, mine: Boolean, onClick: () -> Unit) {
+    val lit = if (dir > 0) C.Good else C.Bad
+    val color = if (mine) lit else C.Text.copy(alpha = 0.7f)
+    Box(
+        Modifier
+            .clip(RoundedCornerShape(8.dp))
+            .background(if (mine) lit.copy(alpha = 0.16f) else Color(0x0FFFFFFF))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 9.dp, vertical = 5.dp),
+    ) {
+        Text(
+            (if (dir > 0) "▲ " else "▼ ") + count,
+            style = T.mono.copy(fontSize = 11.sp, color = color, fontWeight = FontWeight.SemiBold),
+            maxLines = 1,
+        )
     }
 }
 

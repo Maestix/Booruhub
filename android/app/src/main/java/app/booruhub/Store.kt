@@ -47,6 +47,8 @@ fun Post.toJson(): JSONObject = JSONObject().apply {
     putOpt("preview", previewUrl); putOpt("sample", sampleUrl); putOpt("file", fileUrl); putOpt("video", videoUrl)
     put("ext", ext); put("w", width); put("h", height); put("size", size)
     put("rating", rating); put("score", score); put("favs", favCount); put("fav", isFav)
+    if (vote != 0) put("vote", vote)
+    if (up != 0) put("up", up); if (down != 0) put("down", down)
     put("comments", comments); if (about.isNotEmpty()) put("about", about)
     if (parent > 0) put("parent", parent); if (hasChildren) put("children", true); if (hasNotes) put("notes", true)
     if (pools.isNotEmpty()) put("pools", JSONArray(pools))
@@ -64,7 +66,7 @@ fun postFromJson(o: JSONObject): Post {
         id = o.getLong("id"), previewUrl = o.str("preview"), sampleUrl = o.str("sample"), fileUrl = o.str("file"), videoUrl = o.str("video"),
         ext = o.optString("ext"), width = o.optInt("w"), height = o.optInt("h"), size = o.optLong("size"),
         rating = o.optString("rating", "s"), score = o.optInt("score"), favCount = o.optInt("favs"),
-        tags = tags, isFav = o.optBoolean("fav"), blocked = o.optBoolean("blocked"),
+        tags = tags, isFav = o.optBoolean("fav"), vote = o.optInt("vote"), up = o.optInt("up"), down = o.optInt("down"), blocked = o.optBoolean("blocked"),
         comments = o.optInt("comments"), about = o.optString("about"), site = o.optString("site", "e621").ifBlank { "e621" },
         parent = o.optLong("parent"), hasChildren = o.optBoolean("children"), hasNotes = o.optBoolean("notes"),
         pools = o.optJSONArray("pools")?.let { a -> (0 until a.length()).map { a.optLong(it) } }.orEmpty(),

@@ -31,10 +31,18 @@ pub struct Post {
     pub rating: String,
     #[serde(default)]
     pub score: i64,
+    /// e621's votes for and against (both counted up from 0); 0 where unknown.
+    #[serde(default, skip_serializing_if = "is_none")]
+    pub up: i64,
+    #[serde(default, skip_serializing_if = "is_none")]
+    pub down: i64,
     #[serde(default)]
     pub favs: i64,
     #[serde(default)]
     pub fav: bool,
+    /// The signed-in person's vote on e621: 1 up, -1 down, 0 none.
+    #[serde(default, skip_serializing_if = "is_none")]
+    pub vote: i64,
     /// How many comments the post has.
     #[serde(default)]
     pub comments: i64,
@@ -62,6 +70,10 @@ pub struct Post {
 }
 
 fn is_zero(v: &u64) -> bool {
+    *v == 0
+}
+
+fn is_none(v: &i64) -> bool {
     *v == 0
 }
 

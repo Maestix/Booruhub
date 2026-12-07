@@ -270,6 +270,14 @@ impl Core {
                 self.boorus.favorite(site_arg(r)?, int_arg(r, "id")? as u64, on).await?;
                 Ok(Value::Null)
             }
+            "vote" => {
+                if site_arg(r)? != Site::E621 {
+                    return Err(Error::Api("Голосовать можно только на e621".into()).into());
+                }
+                let undo = r.get("undo").and_then(Value::as_bool).unwrap_or(false);
+                let v = self.e621.vote(int_arg(r, "id")? as u64, int_arg(r, "dir")?, undo).await?;
+                Ok(json!({ "score": v.score, "up": v.up, "down": v.down, "vote": v.vote }))
+            }
             "comments" => Ok(to_json(&self.boorus.comments(site_arg(r)?, int_arg(r, "post")? as u64).await?)),
             "avatars" => {
                 let users: Vec<u64> = serde_json::from_value(r.get("users").cloned().unwrap_or_default()).map_err(|_| bad("users"))?;

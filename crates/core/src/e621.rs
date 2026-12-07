@@ -237,6 +237,19 @@ impl Client {
         self.run(r).await.map(drop)
     }
 
+    /// Votes a post up (1) or down (-1), or takes back that vote ([undo]).
+    /// Answers the post's new score, its counts, and the vote that now stands.
+    pub async fn vote(&self, id: u64, dir: i64, undo: bool) -> Result<parse::Voted> {
+        let dir = if dir < 0 { -1 } else { 1 };
+        // Voting the same way twice takes the vote back unless no_unvote is set:
+        // a vote meant to stand says so, an undo leaves it off.
+        let form = [("score", dir.to_string()), ("no_unvote", (!undo).to_string())];
+        let body = self.run(self.request(Method::POST, &format!("/posts/{id}/votes.json"), None).form(&form)).await?;
+        let mut v = parse::vote(&body).ok_or_else(|| garbled("e621"))?;
+        v.vote = Some(v.vote.unwrap_or(if undo { 0 } else { dir }));
+        Ok(v)
+    }
+
     /// A post's comments, oldest first; hidden ones left out.
     pub async fn comments(&self, post: u64) -> Result<Vec<Comment>> {
         // e621 answers newest first, a page at a time: read pages until one

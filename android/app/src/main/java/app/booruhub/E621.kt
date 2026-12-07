@@ -22,6 +22,11 @@ data class Post(
     val favCount: Int,
     val tags: Map<String, List<String>>,
     val isFav: Boolean,
+    /** The signed-in person's vote (e621): 1 up, -1 down, 0 none. */
+    val vote: Int = 0,
+    /** e621's votes for and against, both counted from 0; 0 where the site does not say. */
+    val up: Int = 0,
+    val down: Int = 0,
     /** Set by the core's blacklist when the post was fetched. */
     val blocked: Boolean = false,
     val comments: Int = 0,
@@ -172,6 +177,17 @@ object E621 {
     suspend fun check(site: String, user: String, key: String) =call("check", "site" to site, "user" to user, "key" to key) {}
 
     suspend fun favorite(site: String, id: Long, on: Boolean) = call("favorite", "site" to site, "id" to id, "on" to on) {}
+
+    /** e621's answer to a vote; counts it left out are null. */
+    class Voted(val score: Int, val up: Int?, val down: Int?, val vote: Int)
+
+    /** Votes up (1) or down (-1), or takes that vote back. */
+    suspend fun vote(site: String, id: Long, dir: Int, undo: Boolean): Voted =
+        call("vote", "site" to site, "id" to id, "dir" to dir, "undo" to undo) { ok ->
+            val o = ok as JSONObject
+            fun count(k: String) = if (o.isNull(k)) null else o.optInt(k)
+            Voted(o.optInt("score"), count("up"), count("down"), o.optInt("vote"))
+        }
 
     suspend fun autocomplete(site: String, prefix: String): List<TagHint> = call("autocomplete", "site" to site, "prefix" to prefix) { ok ->
         val arr = ok as? JSONArray ?: return@call emptyList()
