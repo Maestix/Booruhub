@@ -901,11 +901,14 @@ class Hub(app: Application) : AndroidViewModel(app) {
                 }
             } catch (e: CloudflareChallenge) {
                 val title = Site.of(e.site).title
-                feed.error = if (afterChallenge) "$title: Cloudflare снова требует проверку. Повторите её вручную."
-                    else "$title: Cloudflare просит проверку браузера"
+                feed.error = when {
+                    e.site == Site.Danbooru.code -> "Cloudflare ограничил доступ к API Danbooru. Попробуйте позже или откройте проверку вручную."
+                    afterChallenge -> "$title: Cloudflare снова требует проверку. Повторите её вручную."
+                    else -> "$title: Cloudflare просит проверку браузера"
+                }
                 feed.cfSite = e.site
                 // A rejected retry must leave the manual controls available, never reopen the WebView.
-                if (!afterChallenge) openCloudflare(e.site)
+                if (!afterChallenge && e.site != Site.Danbooru.code) openCloudflare(e.site)
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -1291,7 +1294,14 @@ class Hub(app: Application) : AndroidViewModel(app) {
     /** Cloudflare's check on the site that asked for it (a [Site.code]). */
     fun openCloudflare(site: String = "e621") {
         val s = Site.of(site)
-        if (web == null) web = Web(if (s == Site.E621) E621.BASE + "/posts" else s.base + "/", WebPurpose.Cloudflare, s.code)
+        if (web != null) return
+        val url = when (s) {
+            Site.E621 -> E621.BASE + "/posts"
+            // The homepage may be public while the posts API is challenged.
+            Site.Danbooru -> s.base + "/posts.json?limit=1&only=id"
+            else -> s.base + "/"
+        }
+        web = Web(url, WebPurpose.Cloudflare, s.code)
     }
 
     fun openKeyPage() {
@@ -1303,7 +1313,7 @@ class Hub(app: Application) : AndroidViewModel(app) {
         web = null
         CookieManager.getInstance().flush()
         if (was?.purpose == WebPurpose.Cloudflare && solved) {
-            say("Проверка завершена")
+            if (was.site != Site.Danbooru.code) say("Проверка завершена")
             val feeds = listOfNotNull(main, favs, danFavs, (page as? Page.Posts)?.feed, viewer?.first)
             for (f in (feeds + feedTabs).distinct()) {
                 if (f.error == null || f.cfSite != was.site) continue

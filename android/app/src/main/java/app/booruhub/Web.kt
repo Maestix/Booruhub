@@ -58,6 +58,7 @@ fun WebScreen(hub: Hub, web: Web) {
     var url by remember { mutableStateOf(web.url) }
     var loading by remember { mutableStateOf(true) }
     val cf = web.purpose == WebPurpose.Cloudflare
+    val danbooru = cf && web.site == Site.Danbooru.code
 
     // The site whose check this is, as an origin: its pages are where the check ends.
     val origin = remember(web.url) { android.net.Uri.parse(web.url).let { "${it.scheme}://${it.host}" } }
@@ -82,8 +83,11 @@ fun WebScreen(hub: Hub, web: Web) {
                     style = T.card,
                 )
                 Text(
-                    if (cf) "Если сайт открылся, нажмите «Готово»"
-                    else "Войдите, затем Account → Manage API Access",
+                    when {
+                        danbooru -> "Проверяем доступ к API Danbooru"
+                        cf -> "Если сайт открылся, нажмите «Готово»"
+                        else -> "Войдите, затем Account → Manage API Access"
+                    },
                     style = T.tiny, maxLines = 1, overflow = TextOverflow.Ellipsis,
                 )
             }
@@ -111,6 +115,14 @@ fun WebScreen(hub: Hub, web: Web) {
                             val title = view.title.orEmpty()
                             CookieManager.getInstance().flush()
                             if (cf) {
+                                if (danbooru) {
+                                    // A successful JSON response needs neither a title nor a new cookie.
+                                    if (u.substringBefore('?') != "$origin/posts.json") return
+                                    view.evaluateJavascript("document.contentType === 'application/json' && document.body.innerText.trim().startsWith('[')") { ok ->
+                                        if (ok == "true" && hub.web === web && view.url == u) hub.closeWeb(solved = true)
+                                    }
+                                    return
+                                }
                                 // The home page may load even while the API still rejects the old cookie.
                                 if (hub.web === web && (u == origin || u.startsWith("$origin/")) &&
                                     !isChallengeTitle(title) && newPass()

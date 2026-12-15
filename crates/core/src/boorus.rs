@@ -239,6 +239,21 @@ impl Boorus {
         self.request(site, Method::GET, &format!("{}{path}", site.api()), None).query(query)
     }
 
+    // A WebView cookie can outlive the app version (and its User-Agent).
+    // Only retry reads that actually used the browser session. Keep API auth.
+    fn without_web_session(site: Site, request: RequestBuilder) -> Option<RequestBuilder> {
+        if site != Site::Danbooru {
+            return None;
+        }
+        let (client, req) = request.build_split();
+        let mut req = req.ok()?;
+        if req.method() != Method::GET || req.headers_mut().remove(header::COOKIE).is_none() {
+            return None;
+        }
+        req.headers_mut().insert(header::USER_AGENT, header::HeaderValue::from_static(APP_AGENT));
+        Some(RequestBuilder::from_parts(client, req))
+    }
+
     async fn run(&self, site: Site, r: RequestBuilder) -> Result<String> {
         // Named after the site asked: `?` alone would blame e621 for Danbooru's silence.
         let net = |e: reqwest::Error| Error::net(site.name(), e);
@@ -248,7 +263,7 @@ impl Boorus {
         // (a few seconds at most), then said in plain words.
         if resp.status().as_u16() == 429
             && !is_challenge(&resp)
-            && let Some(again) = again
+            && let Some(again) = again.as_ref().and_then(RequestBuilder::try_clone)
         {
             let wait = resp.headers().get("retry-after").and_then(|v| v.to_str().ok()).and_then(|v| v.trim().parse::<u64>().ok()).unwrap_or(2).clamp(1, 5);
             tokio::time::sleep(Duration::from_secs(wait)).await;
@@ -256,6 +271,11 @@ impl Boorus {
             if resp.status().as_u16() == 429 && !is_challenge(&resp) {
                 return Err(Error::Api(format!("{} просит реже: слишком много запросов — подождите минуту", site.name())));
             }
+        }
+        if is_challenge(&resp)
+            && let Some(plain) = again.and_then(|r| Self::without_web_session(site, r))
+        {
+            resp = plain.send().await.map_err(net)?;
         }
         let status = resp.status();
         if is_challenge(&resp) {
@@ -1122,6 +1142,28 @@ fn xml_items(body: &str, tag: &str) -> Vec<HashMap<String, String>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn danbooru_session_retry_is_bounded_and_keeps_api_auth() {
+        let api = Boorus::new(Arc::new(Client::new("webview", None)));
+        let site = Site::Danbooru;
+        let get = || api.get(site, "/posts.json", &[("page", "2".into())]);
+        assert!(Boorus::without_web_session(site, get()).is_none());
+        api.set_cookies(&serde_json::json!({"danbooru":"cf_clearance=old"}));
+        api.set_logins(&serde_json::json!({"danbooru":["name","key"]}));
+        let original = get().build().unwrap();
+        let retry = Boorus::without_web_session(site, get()).unwrap();
+        assert!(Boorus::without_web_session(site, retry.try_clone().unwrap()).is_none());
+        let req = retry.build().unwrap();
+        assert_eq!(req.url(), original.url());
+        assert_eq!(req.headers()[header::AUTHORIZATION], original.headers()[header::AUTHORIZATION]);
+        assert_eq!(req.headers()[header::USER_AGENT], APP_AGENT);
+        assert!(!req.headers().contains_key(header::COOKIE));
+        for method in [Method::POST, Method::DELETE] {
+            assert!(Boorus::without_web_session(site, api.request(site, method, site.api(), None)).is_none());
+        }
+        assert!(Boorus::without_web_session(Site::Gelbooru, get()).is_none());
+    }
 
     #[test]
     fn queries_speak_each_sites_language() {
