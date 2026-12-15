@@ -61,7 +61,9 @@ fun WebScreen(hub: Hub, web: Web) {
 
     // The site whose check this is, as an origin: its pages are where the check ends.
     val origin = remember(web.url) { android.net.Uri.parse(web.url).let { "${it.scheme}://${it.host}" } }
-    BackHandler { hub.closeWeb(solved = cf && WebCookies.has(origin, "cf_clearance")) }
+    val initialPass = remember(web) { if (cf) WebCookies.value(origin, "cf_clearance") else null }
+    fun newPass() = cf && WebCookies.value(origin, "cf_clearance")?.let { it != initialPass } == true
+    BackHandler { hub.closeWeb(solved = newPass()) }
 
     Column(Modifier.fillMaxSize().background(C.Bg)) {
         Row(
@@ -80,7 +82,7 @@ fun WebScreen(hub: Hub, web: Web) {
                     style = T.card,
                 )
                 Text(
-                    if (cf) "Дождитесь сайта — окно закроется само"
+                    if (cf) "Если сайт открылся, нажмите «Готово»"
                     else "Войдите, затем Account → Manage API Access",
                     style = T.tiny, maxLines = 1, overflow = TextOverflow.Ellipsis,
                 )
@@ -109,9 +111,10 @@ fun WebScreen(hub: Hub, web: Web) {
                             val title = view.title.orEmpty()
                             CookieManager.getInstance().flush()
                             if (cf) {
-                                // The site itself has loaded: whatever cookie
-                                // Cloudflare gave, the app has it now.
-                                if (!isChallengeTitle(title) && u.startsWith(origin)) hub.closeWeb(solved = true)
+                                // The home page may load even while the API still rejects the old cookie.
+                                if (hub.web === web && (u == origin || u.startsWith("$origin/")) &&
+                                    !isChallengeTitle(title) && newPass()
+                                ) hub.closeWeb(solved = true)
                             } else if (u.contains("api_key")) {
                                 view.evaluateJavascript(KEY_JS) { raw ->
                                     val json = runCatching { JSONTokener(raw).nextValue() as String }.getOrNull() ?: return@evaluateJavascript

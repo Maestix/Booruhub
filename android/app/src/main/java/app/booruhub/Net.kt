@@ -151,8 +151,11 @@ object WebCookies : CookieJar {
         return raw.split(';').mapNotNull { Cookie.parse(url, it.trim()) }
     }
 
-    fun has(url: String, name: String): Boolean =
-        cm.getCookie(url)?.split(';')?.any { it.trim().startsWith("$name=") } == true
+    fun value(url: String, name: String): String? =
+        cm.getCookie(url)?.split(';')?.firstOrNull { it.trimStart().startsWith("$name=") }
+            ?.substringAfter('=')?.trim()?.takeIf { it.isNotEmpty() }
+
+    fun has(url: String, name: String): Boolean = value(url, name) != null
 }
 
 /** Cloudflare wants a browser to prove itself on [site] (a [Site.code]): open the WebView there. */

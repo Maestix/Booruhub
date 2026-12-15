@@ -845,7 +845,7 @@ class Hub(app: Application) : AndroidViewModel(app) {
         prefs.edit().putInt("columns", n).apply()
     }
 
-    fun load(feed: Feed, reset: Boolean) {
+    fun load(feed: Feed, reset: Boolean, afterChallenge: Boolean = false) {
         if (feed.local) return
         // A reset that never finished: page 1 of the new query must replace the old posts.
         val fresh = reset || feed.stale
@@ -900,9 +900,12 @@ class Hub(app: Application) : AndroidViewModel(app) {
                     if (feed === main) keepFirstPage(feed)
                 }
             } catch (e: CloudflareChallenge) {
-                feed.error = "${Site.of(e.site).title}: Cloudflare просит проверку браузера"
+                val title = Site.of(e.site).title
+                feed.error = if (afterChallenge) "$title: Cloudflare снова требует проверку. Повторите её вручную."
+                    else "$title: Cloudflare просит проверку браузера"
                 feed.cfSite = e.site
-                openCloudflare(e.site)
+                // A rejected retry must leave the manual controls available, never reopen the WebView.
+                if (!afterChallenge) openCloudflare(e.site)
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -1300,12 +1303,12 @@ class Hub(app: Application) : AndroidViewModel(app) {
         web = null
         CookieManager.getInstance().flush()
         if (was?.purpose == WebPurpose.Cloudflare && solved) {
-            say("Проверка пройдена")
-            for (f in (listOf(main, favs, danFavs) + feedTabs).distinct()) {
-                if (f.error == null && f.posts.isNotEmpty()) continue
-                if (f !== main && f.cfSite != was.site) continue
+            say("Проверка завершена")
+            val feeds = listOfNotNull(main, favs, danFavs, (page as? Page.Posts)?.feed, viewer?.first)
+            for (f in (feeds + feedTabs).distinct()) {
+                if (f.error == null || f.cfSite != was.site) continue
                 if (f === favs && user == null) continue
-                load(f, reset = f.posts.isEmpty())
+                load(f, reset = f.posts.isEmpty(), afterChallenge = true)
             }
         }
     }
