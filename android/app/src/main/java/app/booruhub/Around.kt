@@ -185,7 +185,7 @@ fun TagSheet(hub: Hub, site: String, tag: String, category: String, onClose: () 
             Text(sub, style = T.mono.copy(fontSize = 11.sp, color = C.N500))
         }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            SheetAction("Искать", C.Violet, Modifier.weight(1f)) { onClose(); hub.search(tag, on = site, keepMix = true) }
+            SheetAction("Искать", C.Violet, Modifier.weight(1f)) { onClose(); hub.searchTag(site, tag, category) }
             // The tab's query is this post's only when the tab searches its site.
             val base = hub.main.tags.takeIf { hub.main.site == site || (hub.main.site == MIX && site in hub.main.mix) }.orEmpty()
             SheetAction("+ к запросу", C.Sky, Modifier.weight(1f)) { onClose(); hub.search("$base $tag", on = site, keepMix = true) }

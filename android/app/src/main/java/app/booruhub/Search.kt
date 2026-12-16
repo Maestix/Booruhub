@@ -132,11 +132,13 @@ fun SearchScreen(hub: Hub) {
 
     // Hints for what is being typed, after a short pause.
     val word = input.trim().removePrefix("-").removePrefix("~")
-    LaunchedEffect(word) {
+    val hintSite = hub.hintSite
+    LaunchedEffect(word, hintSite) {
         hints = emptyList()
         if (word.length < 3 || ':' in word) return@LaunchedEffect
         delay(280)
-        hints = runCatching { E621.autocomplete(hub.hintSite, word) }.getOrDefault(emptyList())
+        hints = runCatching { E621.autocomplete(hintSite, word) }.getOrDefault(emptyList())
+        hints.filter { it.category == 1 }.forEach { hub.rememberArtist(hintSite, it.name) }
     }
 
     fun commit(text: String = input) {

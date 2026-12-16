@@ -464,13 +464,14 @@ private fun Footer(hub: Hub, feed: Feed, empty: String) {
                 Text("Не загрузилось", style = T.card)
                 Text(feed.error.orEmpty(), style = T.small, textAlign = TextAlign.Center)
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    GhostButton("Ещё раз", { hub.load(feed, reset = feed.posts.isEmpty()) }, icon = Icons.Refresh)
+                    GhostButton("Ещё раз", { hub.load(feed, reset = false) }, icon = Icons.Refresh)
                     // The check of the site that asked for one.
                     (feed.cfSite ?: "e621".takeIf { feed.site == "e621" })?.let { cf ->
                         GhostButton("Cloudflare", { hub.openCloudflare(cf) }, color = C.Violet, icon = Icons.Shield)
                     }
                 }
             }
+            feed.moreHidden -> GhostButton("Искать дальше", { hub.load(feed, reset = false) }, icon = Icons.Refresh)
             feed.end && feed.posts.isEmpty() -> Text(empty, style = T.small, textAlign = TextAlign.Center, modifier = Modifier.padding(horizontal = 32.dp))
             feed.end -> Text("Это всё ✿", style = T.tiny)
         }

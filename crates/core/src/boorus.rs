@@ -149,6 +149,8 @@ pub struct Boorus {
     /// The WebView's cookies for each site but e621: after a Cloudflare check
     /// there, its `cf_clearance` (tied to the WebView's agent) goes along.
     cookies: RwLock<HashMap<Site, String>>,
+    /// A browser session rejected on a read that succeeded with API auth alone.
+    rejected_danbooru_session: RwLock<Option<String>>,
     /// Each site's newest post id and when it was asked, for "popular" there.
     newest: std::sync::Mutex<HashMap<Site, (std::time::Instant, u64)>>,
     /// Where the newest ids are kept between launches, so the first "popular"
@@ -160,7 +162,14 @@ type Pair = (String, String);
 
 impl Boorus {
     pub fn new(e621: Arc<Client>) -> Self {
-        Self { e621, logins: RwLock::new(HashMap::new()), cookies: RwLock::new(HashMap::new()), newest: Default::default(), newest_file: None }
+        Self {
+            e621,
+            logins: RwLock::new(HashMap::new()),
+            cookies: RwLock::new(HashMap::new()),
+            rejected_danbooru_session: RwLock::new(None),
+            newest: Default::default(),
+            newest_file: None,
+        }
     }
 
     /// Keeps the newest ids in `dir` across launches.
@@ -200,10 +209,20 @@ impl Boorus {
 
     /// `{"danbooru": "<cookies>", ...}` from the app's WebView.
     pub fn set_cookies(&self, v: &Value) {
-        let map: HashMap<Site, String> = v
+        let mut map: HashMap<Site, String> = v
             .as_object()
             .map(|o| o.iter().filter_map(|(code, c)| Some((Site::parse(code)?, c.as_str()?.to_owned()))).filter(|(_, c)| !c.is_empty()).collect())
             .unwrap_or_default();
+        // Danbooru rejects API authentication mixed with a browser login.
+        // Keep only Cloudflare cookies, including for the CDN.
+        if let Some(cookies) = map.get_mut(&Site::Danbooru) {
+            *cookies = cookies
+                .split(';')
+                .map(str::trim)
+                .filter(|c| c.starts_with("cf_clearance=") || c.starts_with("__cf") || c.starts_with("_cfuvid="))
+                .collect::<Vec<_>>()
+                .join("; ");
+        }
         self.e621.set_file_cookies(map.iter().map(|(s, c)| (s.domain().to_owned(), c.clone())).collect());
         *self.cookies.writer() = map;
     }
@@ -215,15 +234,15 @@ impl Boorus {
     fn request(&self, site: Site, method: Method, url: &str, auth: Option<Pair>) -> RequestBuilder {
         // A Cloudflare pass is the cookie and the agent that won it, together;
         // without one, the app's own agent is what these sites let through.
-        let pass = self.cookies.reader().get(&site).filter(|c| c.contains("cf_clearance=")).cloned();
+        let pass = self
+            .cookies
+            .reader()
+            .get(&site)
+            .filter(|c| clearance(c).is_some_and(|token| site != Site::Danbooru || self.rejected_danbooru_session.reader().as_deref() != Some(token)))
+            .cloned();
         let agent = if pass.is_some() { self.e621.agent() } else { APP_AGENT };
-        let mut r = self
-            .e621
-            .http()
-            .request(method, url)
-            .timeout(Duration::from_secs(40))
-            .header(header::USER_AGENT, agent)
-            .header(header::ACCEPT, "application/json");
+        let mut r =
+            self.e621.http().request(method, url).timeout(Duration::from_secs(40)).header(header::USER_AGENT, agent).header(header::ACCEPT, "application/json");
         if let Some(c) = pass {
             r = r.header(header::COOKIE, c);
         }
@@ -241,17 +260,19 @@ impl Boorus {
 
     // A WebView cookie can outlive the app version (and its User-Agent).
     // Only retry reads that actually used the browser session. Keep API auth.
-    fn without_web_session(site: Site, request: RequestBuilder) -> Option<RequestBuilder> {
+    fn without_web_session(site: Site, request: RequestBuilder) -> Option<(RequestBuilder, String)> {
         if site != Site::Danbooru {
             return None;
         }
         let (client, req) = request.build_split();
         let mut req = req.ok()?;
-        if req.method() != Method::GET || req.headers_mut().remove(header::COOKIE).is_none() {
+        if req.method() != Method::GET {
             return None;
         }
+        let cookies = req.headers_mut().remove(header::COOKIE)?;
+        let token = clearance(cookies.to_str().ok()?)?.to_owned();
         req.headers_mut().insert(header::USER_AGENT, header::HeaderValue::from_static(APP_AGENT));
-        Some(RequestBuilder::from_parts(client, req))
+        Some((RequestBuilder::from_parts(client, req), token))
     }
 
     async fn run(&self, site: Site, r: RequestBuilder) -> Result<String> {
@@ -273,13 +294,19 @@ impl Boorus {
             }
         }
         if is_challenge(&resp)
-            && let Some(plain) = again.and_then(|r| Self::without_web_session(site, r))
+            && let Some((plain, token)) = again.and_then(|r| Self::without_web_session(site, r))
         {
             resp = plain.send().await.map_err(net)?;
+            if resp.status().is_success() {
+                *self.rejected_danbooru_session.writer() = Some(token);
+            }
         }
         let status = resp.status();
         if is_challenge(&resp) {
             return Err(Error::Cloudflare(site.code()));
+        }
+        if site == Site::Danbooru && status.as_u16() == 403 {
+            return Err(Error::Api("Danbooru запретил действие. Проверьте права API-ключа и ограничения аккаунта".into()));
         }
         let body = resp.text().await.map_err(net)?;
         // The Gelbooru API says so with a 200 and a JSON string.
@@ -387,8 +414,7 @@ impl Boorus {
 
     fn keep_newest(&self, site: Site, id: u64) {
         let Some(file) = self.newest_file.as_ref() else { return };
-        let mut all: serde_json::Map<String, Value> =
-            std::fs::read(file).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+        let mut all: serde_json::Map<String, Value> = std::fs::read(file).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
         all.insert(site.code().to_owned(), serde_json::json!([now, id]));
         if let Ok(bytes) = serde_json::to_vec(&all) {
@@ -405,7 +431,7 @@ impl Boorus {
             return Ok(Vec::new());
         }
         let ids = ids.iter().map(u64::to_string).collect::<Vec<_>>().join(",");
-        let query = [("tags", format!("ordfav:{name} id:{ids}")), ("limit", "200".into()), ("only", "id".into())];
+        let query = [("tags", format!("fav:{} id:{ids}", name.replace(' ', "_"))), ("limit", "200".into()), ("only", "id".into())];
         let body = self.run(Site::Danbooru, self.get(Site::Danbooru, "/posts.json", &query)).await?;
         Ok(listed(Site::Danbooru, &body, "posts")?.iter().filter_map(|o| num(o, "id")).map(|v| v as u64).collect())
     }
@@ -615,19 +641,23 @@ impl Boorus {
         match site {
             Site::E621 => self.e621.favorite(id, on).await,
             Site::Danbooru => {
-                if self.login(site).is_none() {
-                    return Err(Error::Api("Избранное Danbooru — после входа в настройках".into()));
-                }
-                let base = site.api();
-                let r = if on {
-                    self.request(site, Method::POST, &format!("{base}/favorites.json"), None).form(&[("post_id", id.to_string())])
-                } else {
-                    self.request(site, Method::DELETE, &format!("{base}/favorites/{id}.json"), None)
-                };
-                self.run(site, r).await.map(drop)
+                let r = self.danbooru_favorite_request(id, on)?;
+                let body = self.run(site, r).await?;
+                validate_favorite_reply(&body, id)
             }
             _ => Err(Error::Api(format!("{} не даёт ставить избранное через API — только на сайте", site.name()))),
         }
+    }
+
+    fn danbooru_favorite_request(&self, id: u64, on: bool) -> Result<RequestBuilder> {
+        let site = Site::Danbooru;
+        let auth = self.login(site).ok_or_else(|| Error::Api("Избранное Danbooru — после входа в настройках".into()))?;
+        let base = site.api();
+        Ok(if on {
+            self.request(site, Method::POST, &format!("{base}/favorites.json"), Some(auth)).form(&[("post_id", id.to_string())])
+        } else {
+            self.request(site, Method::DELETE, &format!("{base}/favorites/{id}.json"), Some(auth))
+        })
     }
 
     /// Fails unless the site accepts the pair.
@@ -638,9 +668,9 @@ impl Boorus {
             Site::Danbooru => {
                 let body = self.run(site, self.request(site, Method::GET, &format!("{}/profile.json", site.api()), pair)).await?;
                 // A wrong key answers 401; an anonymous profile has no id.
-                match serde_json::from_str::<Value>(&body).ok().and_then(|v| v.get("id").cloned()) {
-                    Some(_) => Ok(()),
-                    None => Err(Error::Api("Danbooru не принял логин или API-ключ".into())),
+                match serde_json::from_str::<Value>(&body).ok().and_then(|v| num(&v, "id")) {
+                    Some(1..) => Ok(()),
+                    _ => Err(Error::Api("Danbooru не принял логин или API-ключ".into())),
                 }
             }
             Site::Gelbooru | Site::Rule34 => {
@@ -649,7 +679,9 @@ impl Boorus {
                 // A key being checked is not saved yet: a refusal is about it,
                 // not about a key missing.
                 match self.run(site, r).await {
-                    Err(Error::Api(m)) if m.contains("только с ключом") => Err(Error::Api(format!("{} не принял логин или API-ключ", site.name()))),
+                    Err(Error::Api(m)) if m.contains("только с ключом") => {
+                        Err(Error::Api(format!("{} не принял логин или API-ключ", site.name())))
+                    }
                     other => other.map(drop),
                 }
             }
@@ -835,6 +867,25 @@ fn listed(site: Site, body: &str, key: &str) -> Result<Vec<Value>> {
     }
     let v = serde_json::from_str::<Value>(body).map_err(|_| garbled(site.name()))?;
     Ok(crate::parse::array_in(v, key))
+}
+
+fn clearance(cookies: &str) -> Option<&str> {
+    cookies.split(';').find_map(|s| s.trim().strip_prefix("cf_clearance=").filter(|value| !value.is_empty()))
+}
+
+fn validate_favorite_reply(body: &str, id: u64) -> Result<()> {
+    // DELETE may return no content. Never treat an HTML login page as success.
+    if body.trim().is_empty() {
+        return Ok(());
+    }
+    let reply = serde_json::from_str::<Value>(body).map_err(|_| garbled("Danbooru"))?;
+    if reply["success"] == false || reply.get("error").is_some_and(|e| !e.is_null()) {
+        return Err(Error::Api("Danbooru не сохранил изменение избранного".into()));
+    }
+    if num(&reply, "id") != Some(id as i64) && reply["success"] != true {
+        return Err(garbled("Danbooru"));
+    }
+    Ok(())
 }
 
 fn text(o: &Value, key: &str) -> String {
@@ -1144,6 +1195,39 @@ mod tests {
     use super::*;
 
     #[test]
+    fn danbooru_favorites_send_api_auth_without_browser_login() {
+        let api = Boorus::new(Arc::new(Client::new("webview", None)));
+        assert!(api.danbooru_favorite_request(42, true).is_err());
+        api.set_logins(&serde_json::json!({"danbooru":["name","key"]}));
+        api.set_cookies(&serde_json::json!({"danbooru":"_session=private; cf_clearance=value==; user_id=4; __cf_bm=test"}));
+        let add = api.danbooru_favorite_request(42, true).unwrap().build().unwrap();
+        let remove = api.danbooru_favorite_request(42, false).unwrap().build().unwrap();
+        for req in [&add, &remove] {
+            assert!(req.headers().contains_key(header::AUTHORIZATION));
+            assert_eq!(req.headers()[header::COOKIE], "cf_clearance=value==; __cf_bm=test");
+            assert_eq!(req.headers()[header::USER_AGENT], "webview");
+            assert!(req.url().query().is_none());
+        }
+        assert_eq!(add.method(), Method::POST);
+        assert_eq!(add.url().path(), "/favorites.json");
+        assert_eq!(add.body().unwrap().as_bytes().unwrap(), b"post_id=42");
+        assert_eq!(remove.method(), Method::DELETE);
+        assert_eq!(remove.url().path(), "/favorites/42.json");
+        api.set_cookies(&serde_json::json!({"danbooru":"_session=private; cf_clearance="}));
+        let req = api.danbooru_favorite_request(42, true).unwrap().build().unwrap();
+        assert!(!req.headers().contains_key(header::COOKIE));
+    }
+
+    #[test]
+    fn danbooru_favorites_check_the_response() {
+        assert!(validate_favorite_reply(r#"{"id":42}"#, 42).is_ok());
+        assert!(validate_favorite_reply("", 42).is_ok());
+        for body in ["<html>Sign in</html>", r#"{"success":false}"#, r#"{"id":99}"#, "{}"] {
+            assert!(validate_favorite_reply(body, 42).is_err());
+        }
+    }
+
+    #[test]
     fn danbooru_session_retry_is_bounded_and_keeps_api_auth() {
         let api = Boorus::new(Arc::new(Client::new("webview", None)));
         let site = Site::Danbooru;
@@ -1152,7 +1236,7 @@ mod tests {
         api.set_cookies(&serde_json::json!({"danbooru":"cf_clearance=old"}));
         api.set_logins(&serde_json::json!({"danbooru":["name","key"]}));
         let original = get().build().unwrap();
-        let retry = Boorus::without_web_session(site, get()).unwrap();
+        let (retry, token) = Boorus::without_web_session(site, get()).unwrap();
         assert!(Boorus::without_web_session(site, retry.try_clone().unwrap()).is_none());
         let req = retry.build().unwrap();
         assert_eq!(req.url(), original.url());
@@ -1163,6 +1247,13 @@ mod tests {
             assert!(Boorus::without_web_session(site, api.request(site, method, site.api(), None)).is_none());
         }
         assert!(Boorus::without_web_session(Site::Gelbooru, get()).is_none());
+        *api.rejected_danbooru_session.writer() = Some(token);
+        api.set_cookies(&serde_json::json!({"danbooru":"cf_clearance=old; __cf_bm=rotated"}));
+        let like = api.danbooru_favorite_request(42, true).unwrap().build().unwrap();
+        assert!(!like.headers().contains_key(header::COOKIE));
+        assert!(like.headers().contains_key(header::AUTHORIZATION));
+        api.set_cookies(&serde_json::json!({"danbooru":"cf_clearance=new"}));
+        assert_eq!(get().build().unwrap().headers()[header::COOKIE], "cf_clearance=new");
     }
 
     #[test]

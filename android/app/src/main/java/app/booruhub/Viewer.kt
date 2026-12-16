@@ -474,7 +474,7 @@ private fun InfoPanel(
                             Modifier
                                 .clip(S.pill)
                                 .border(1.dp, C.Violet.copy(alpha = 0.5f), S.pill)
-                                .clickable { hub.search(artist, on = p.site, keepMix = true) }
+                                .clickable { hub.searchTag(p.site, artist, "artist") }
                                 .padding(horizontal = 12.dp, vertical = 6.dp),
                         ) { Text("Все работы", style = T.small.copy(color = C.Violet300, fontWeight = FontWeight.SemiBold, fontSize = 12.sp)) }
                     }
@@ -488,7 +488,7 @@ private fun InfoPanel(
                     } else {
                         Stat("↑ ${p.score}")
                     }
-                    if (p.source.favs) Stat("♡ ${p.favCount}")
+                    if (p.source.favs) Stat("♡ ${hub.favoriteCount(p)}")
                     if (p.size > 0) Stat(size(p.size))
                     Spacer(Modifier.weight(1f))
                     // Comments open in a sheet of their own.
@@ -534,7 +534,7 @@ private fun InfoPanel(
                                         // A tap searches it; a long press says what it means.
                                         .combinedClickable(
                                             onLongClick = { onTag(t, cat.ifEmpty { hub.cat(p, t)?.let(::tagCategory).orEmpty() }) },
-                                            onClick = { hub.search(t, on = p.site, keepMix = true) },
+                                            onClick = { hub.searchTag(p.site, t, cat) },
                                         )
                                         .padding(horizontal = 11.dp, vertical = 6.dp),
                                 ) {

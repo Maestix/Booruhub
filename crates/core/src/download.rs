@@ -129,13 +129,21 @@ async fn fetch(client: &Client, st: &Mutex<Status>, url: &str, part: &PathBuf) -
     let site = crate::boorus::name_for_host(&host).to_owned();
     let plan = plan_path(part);
     // A file that was coming in pieces goes on in them.
-    if let Some(pieces) = read_plan(&plan).await {
-        if tokio::fs::metadata(part).await.is_ok() {
-            return in_pieces(client, st, url, part, &site, pieces, None).await;
+    let mut have = tokio::fs::metadata(part).await.map(|m| m.len()).unwrap_or(0);
+    match tokio::fs::read(&plan).await {
+        Ok(bytes) => {
+            if let Ok(text) = std::str::from_utf8(&bytes)
+                && let Some(pieces) = parse_plan(text, have)
+            {
+                return in_pieces(client, st, url, part, &site, pieces, None).await;
+            }
+            // A preallocated part has its final length even when most bytes
+            // are missing. A torn plan cannot be resumed as a linear download.
+            have = 0;
         }
-        let _ = tokio::fs::remove_file(&plan).await;
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(Error::Net(format!("файл: {e}"))),
     }
-    let have = tokio::fs::metadata(part).await.map(|m| m.len()).unwrap_or(0);
     let net = |e: reqwest::Error| Error::net(&site, e);
     // Asked as a range even from the start: a 206 says the server can send
     // pieces, which a big file then comes in.
@@ -147,12 +155,16 @@ async fn fetch(client: &Client, st: &Mutex<Status>, url: &str, part: &PathBuf) -
     if crate::e621::is_challenge(&resp) {
         // Only e621's files go with the WebView's pass; another site's CDN
         // asking for a check is something to wait out.
-        return Err(if site == "e621" { Error::Cloudflare("e621") } else { Error::Api(format!("{site}: Cloudflare не отдаёт файл — попробуйте позже")) });
+        return Err(if site == "e621" {
+            Error::Cloudflare("e621")
+        } else {
+            Error::Api(format!("{site}: Cloudflare не отдаёт файл — попробуйте позже"))
+        });
     }
     let code = resp.status().as_u16();
     // The ".part" holds the whole file already (the app was stopped as it
     // finished): nothing is left to send, which the server says with 416.
-    if code == 416 && have > 0 {
+    if code == 416 && have > 0 && resp.headers().get(reqwest::header::CONTENT_RANGE).is_some_and(|v| v == format!("bytes */{have}").as_str()) {
         let mut s = st.guard();
         s.done = have;
         s.total = have;
@@ -165,19 +177,17 @@ async fn fetch(client: &Client, st: &Mutex<Status>, url: &str, part: &PathBuf) -
         return Err(Error::Api(format!("ошибка {code}")));
     }
     // 206: the server picked up where the ".part" ends; 200: it sends it all.
-    let resumed = code == 206;
+    let resumed = code == 206 && have > 0;
     let start = if resumed { have } else { 0 };
     let len = resp.content_length().unwrap_or(0);
-    if resumed && have == 0 && len >= SPLIT_FROM {
+    if code == 206 && have == 0 && len >= SPLIT_FROM {
         let step = len.div_ceil(PIECES);
-        let pieces: Vec<Piece> = (0..PIECES)
-            .map(|i| Piece { start: i * step, end: ((i + 1) * step).min(len), pos: i * step })
-            .filter(|p| p.start < p.end)
-            .collect();
+        let pieces: Vec<Piece> =
+            (0..PIECES).map(|i| Piece { start: i * step, end: ((i + 1) * step).min(len), pos: i * step }).filter(|p| p.start < p.end).collect();
         let file = tokio::fs::File::create(part).await.map_err(|e| Error::Net(format!("файл: {e}")))?;
+        write_plan(&plan, &pieces).await?;
         file.set_len(len).await.map_err(|e| Error::Net(format!("файл: {e}")))?;
         drop(file);
-        write_plan(&plan, &pieces).await;
         return in_pieces(client, st, url, part, &site, pieces, Some(resp)).await;
     }
     {
@@ -193,6 +203,9 @@ async fn fetch(client: &Client, st: &Mutex<Status>, url: &str, part: &PathBuf) -
         .open(part)
         .await
         .map_err(|e| Error::Net(format!("файл: {e}")))?;
+    if !resumed {
+        let _ = tokio::fs::remove_file(&plan).await;
+    }
     let mut window = (Instant::now(), 0u64);
     while let Some(chunk) = resp.chunk().await.map_err(net)? {
         out.write_all(&chunk).await.map_err(|e| Error::Net(format!("запись: {e}")))?;
@@ -228,29 +241,28 @@ fn plan_path(part: &std::path::Path) -> PathBuf {
     PathBuf::from(p)
 }
 
-fn parse_plan(text: &str) -> Option<Vec<Piece>> {
+fn parse_plan(text: &str, length: u64) -> Option<Vec<Piece>> {
     let pieces: Option<Vec<Piece>> = text
         .lines()
         .filter(|l| !l.trim().is_empty())
         .map(|l| {
             let mut n = l.split_whitespace().map(|w| w.parse::<u64>().ok());
             let (start, end, pos) = (n.next()??, n.next()??, n.next()??);
-            (start <= pos && pos <= end).then_some(Piece { start, end, pos })
+            (start < end && start <= pos && pos <= end && n.next().is_none()).then_some(Piece { start, end, pos })
         })
         .collect();
-    pieces.filter(|p| !p.is_empty())
+    let pieces = pieces?;
+    (pieces.first()?.start == 0 && pieces.last()?.end == length && pieces.windows(2).all(|p| p[0].end == p[1].start)).then_some(pieces)
 }
 
 fn plan_text(pieces: &[Piece]) -> String {
     pieces.iter().map(|p| format!("{} {} {}\n", p.start, p.end, p.pos)).collect()
 }
 
-async fn read_plan(plan: &std::path::Path) -> Option<Vec<Piece>> {
-    parse_plan(&tokio::fs::read_to_string(plan).await.ok()?)
-}
-
-async fn write_plan(plan: &std::path::Path, pieces: &[Piece]) {
-    let _ = tokio::fs::write(plan, plan_text(pieces)).await;
+async fn write_plan(plan: &std::path::Path, pieces: &[Piece]) -> Result<(), Error> {
+    let temp = plan.with_extension("pieces.tmp");
+    tokio::fs::write(&temp, plan_text(pieces)).await.map_err(|e| Error::Net(format!("запись: {e}")))?;
+    tokio::fs::rename(temp, plan).await.map_err(|e| Error::Net(format!("запись: {e}")))
 }
 
 /// Brings the pieces still short in, all at once, each written at its place
@@ -271,7 +283,7 @@ async fn in_pieces(
         s.total = pieces.iter().map(|p| p.end).max().unwrap_or(0);
     }
     let plan = plan_path(part);
-    let shared = Mutex::new(pieces.clone());
+    let shared = tokio::sync::Mutex::new(pieces.clone());
     let window = Mutex::new((Instant::now(), 0u64));
     let mut first = first;
     let mut work = Vec::new();
@@ -318,12 +330,9 @@ async fn in_pieces(
                 if pos - noted >= NOTE_EVERY || pos >= piece.end {
                     out.flush().await.map_err(|e| Error::Net(format!("запись: {e}")))?;
                     noted = pos;
-                    let text = {
-                        let mut all = shared.guard();
-                        all[i].pos = pos;
-                        plan_text(&all)
-                    };
-                    let _ = tokio::fs::write(plan, text).await;
+                    let mut all = shared.lock().await;
+                    all[i].pos = pos;
+                    write_plan(plan, &all).await?;
                 }
             }
             if pos < piece.end {
@@ -344,11 +353,11 @@ mod tests {
     #[test]
     fn plan_round_trips() {
         let pieces = vec![Piece { start: 0, end: 10, pos: 4 }, Piece { start: 10, end: 20, pos: 20 }];
-        assert_eq!(parse_plan(&plan_text(&pieces)), Some(pieces));
+        assert_eq!(parse_plan(&plan_text(&pieces), 20), Some(pieces));
         // A torn or nonsensical note is no plan: the file starts over.
-        assert_eq!(parse_plan("0 10\n"), None);
-        assert_eq!(parse_plan("5 10 2\n"), None);
-        assert_eq!(parse_plan(""), None);
+        for text in ["0 10\n", "5 10 2\n", "", "0 10 10\n", "0 10 10\n11 20 20", "0 10 10\n9 20 10", "0 20 21", "0 20 10 2"] {
+            assert_eq!(parse_plan(text, 20), None);
+        }
         assert_eq!(plan_path(std::path::Path::new("/d/a.mp4.part")), PathBuf::from("/d/a.mp4.part.pieces"));
     }
 }

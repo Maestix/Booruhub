@@ -19,6 +19,9 @@ import androidx.core.content.ContextCompat
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.launch
 import org.json.JSONArray
 import java.util.concurrent.TimeUnit
@@ -89,14 +92,14 @@ object Watch {
             // A mixed query's seen posts are by site: the whole of it is compared.
             val same = seen.getString("k.${q.id}", null)?.let { it == q.seenKey } ?: (seen.getLong("s.${q.id}", -1L) == q.seenId)
             val before = if (same) seen.getInt("n.${q.id}", 0) else 0
-            if (q.fresh > before) notify(ctx, q)
+            if (q.fresh > before && !notify(ctx, q)) continue
             edit.putInt("n.${q.id}", q.fresh).putLong("s.${q.id}", q.seenId).putString("k.${q.id}", q.seenKey)
         }
         edit.apply()
     }
 
-    private fun notify(ctx: Context, q: Saved) {
-        if (!allowed(ctx)) return
+    private fun notify(ctx: Context, q: Saved): Boolean {
+        if (!allowed(ctx)) return false
         val nm = ctx.getSystemService(NotificationManager::class.java)
         nm.createNotificationChannel(NotificationChannel(CHANNEL, "Новые посты по запросам", NotificationManager.IMPORTANCE_DEFAULT))
         val open = Intent(ctx, MainActivity::class.java).putExtra(EXTRA_SAVED, q.id).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
@@ -109,25 +112,42 @@ object Watch {
             .setContentIntent(pi)
             .setAutoCancel(true)
             .build()
-        runCatching { NotificationManagerCompat.from(ctx).notify(q.id.toInt(), note) }
+        return try {
+            NotificationManagerCompat.from(ctx).notify(q.id.toInt(), note)
+            true
+        } catch (_: SecurityException) {
+            // Permission can be revoked after the check. Don't mark these posts notified.
+            false
+        }
     }
 }
 
 class WatchJob : JobService() {
-    private val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
+    private val scope = CoroutineScope(Dispatchers.Main + SupervisorJob())
+    private var check: kotlinx.coroutines.Job? = null
 
     override fun onStartJob(params: JobParameters): Boolean {
-        scope.launch {
+        check = scope.launch {
             try {
-                Watch.check(applicationContext)
+                withContext(Dispatchers.IO) { Watch.check(applicationContext) }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
             } catch (e: Exception) {
                 android.util.Log.w("booruhub", "watch failed", e)
             } finally {
-                jobFinished(params, false)
+                if (isActive) jobFinished(params, false)
             }
         }
         return true
     }
 
-    override fun onStopJob(params: JobParameters): Boolean = true
+    override fun onStopJob(params: JobParameters): Boolean {
+        check?.cancel()
+        return true
+    }
+
+    override fun onDestroy() {
+        scope.cancel()
+        super.onDestroy()
+    }
 }

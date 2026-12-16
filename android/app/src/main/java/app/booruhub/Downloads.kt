@@ -112,7 +112,7 @@ object Downloads {
     fun init(ctx: Context) {
         app = ctx.applicationContext
         // The queue is not kept between launches, so neither are its half-done files.
-        scope.launch(Dispatchers.IO) { File(app.cacheDir, "dl").listFiles()?.forEach { it.delete() } }
+        scope.launch(queue) { File(app.cacheDir, "dl").listFiles()?.forEach { it.delete() } }
         // Finished files are remembered between launches; the queue is not.
         val prefs = app.getSharedPreferences("downloads", Context.MODE_PRIVATE)
         runCatching {

@@ -61,6 +61,7 @@ class Feed(tags: String = "") {
     var stale = false
     /** The site whose Cloudflare check stopped the last load, if one did. */
     var cfSite by mutableStateOf<String?>(null)
+    var moreHidden by mutableStateOf(false)
     /** A mixed feed's next page on each site; a site missing starts at 1. */
     val mixPages = HashMap<String, Int>()
     /** A mixed feed's sites that have nothing more. */
@@ -75,8 +76,15 @@ class Feed(tags: String = "") {
 /** How many posts a page of a feed asks for. */
 const val PAGE = 60
 
+/** Rust divides the total by the active sources. Keep each site's page size stable. */
+internal fun mixLimit(total: Int, active: Int) = (PAGE / total).coerceAtLeast(20) * active
+
 /** The sort tabs from the original design, as e621 order tags. */
 val ORDERS = listOf("order:hot" to "Популярное", "" to "Новое", "order:random" to "Случайное", "order:comment_bumped" to "Обсуждаемое")
+
+// An artist's catalogue should include older works, even when opened from Hot.
+internal fun searchOrder(current: String, tags: String, isArtist: (String) -> Boolean): String =
+    if (tags.split(' ').any { it.isNotEmpty() && !it.startsWith('-') && ':' !in it && isArtist(it.removePrefix("~")) }) "" else current
 
 /** The site's own best-of page, by span: a tab of its own where the site has one. */
 const val BEST = "best:"
@@ -115,6 +123,9 @@ class Hub(app: Application) : AndroidViewModel(app) {
     val favs = Feed().apply { order = "" }
     /** Danbooru's favourites, newest first: `ordfav:` the login's name. */
     val danFavs = Feed().apply { order = ""; site = "danbooru" }
+    private var danHearts by mutableStateOf(FavoriteState())
+    private var e621Hearts by mutableStateOf(FavoriteState())
+    private var favoriteCheck: kotlinx.coroutines.CompletableDeferred<Boolean>? = null
     /** Which site's favourites the favourites page shows. */
     var favSite by mutableStateOf(prefs.getString("favSite", "e621")!!)
         private set
@@ -161,6 +172,15 @@ class Hub(app: Application) : AndroidViewModel(app) {
 
     /** A tag's category on the post's site, once known. */
     fun cat(p: Post, tag: String): Int? = tagCats[catKey(p.site, tag)]
+
+    fun rememberArtist(site: String, tag: String) {
+        tagCats[catKey(site, tag)] = 1
+    }
+
+    fun searchTag(site: String, tag: String, category: String) {
+        if (category == "artist") rememberArtist(site, tag)
+        search(tag, on = site, keepMix = true)
+    }
 
     /**
      * Runs in the viewer's page effect: swiping on cancels the request, and
@@ -262,6 +282,7 @@ class Hub(app: Application) : AndroidViewModel(app) {
             try {
                 E621.check(s.code, u, k)
                 logins[s.code] = u to k
+                if (s == Site.Danbooru) resetFavorites(s)
                 prefs.edit().putString("login.${s.code}.user", u).putString("login.${s.code}.key", k).apply()
                 pushLogins()
                 say("${s.title}: вы вошли")
@@ -278,6 +299,7 @@ class Hub(app: Application) : AndroidViewModel(app) {
 
     fun siteLogout(s: Site) {
         logins.remove(s.code)
+        if (s == Site.Danbooru) resetFavorites(s)
         prefs.edit().remove("login.${s.code}.user").remove("login.${s.code}.key").apply()
         pushLogins()
         if (s.keyed) {
@@ -460,34 +482,31 @@ class Hub(app: Application) : AndroidViewModel(app) {
     fun favPicked() {
         val local = picked.values.filter { !it.source.favs }
         if (local.isNotEmpty()) like(local, true)
-        val list = picked.values.filter { it.source.favs && !it.isFav }
+        val list = picked.values.filter { it.source.favs && !faved(it) }
         if (list.isEmpty()) {
             picked.clear()
             say(if (local.isNotEmpty()) "В лайках: ${local.size}" else "Уже в избранном"); return
         }
         if (list.any { if (it.source == Site.E621) user == null else logins[it.site] == null }) { say("Избранное — после входа на сайт"); return }
+        val accounts = list.associate { it.site to hearts(it.source) }
         picked.clear()
         viewModelScope.launch {
             var done = 0
             var failed: Exception? = null
             for (p in list) {
                 try {
-                    E621.favorite(p.site, p.id, true)
+                    if (accounts[p.site] !== hearts(p.source)) throw ApiError("Аккаунт изменился")
+                    saveFavorite(p, true)
                     done++
                 } catch (e: kotlinx.coroutines.CancellationException) {
                     throw e
                 } catch (e: Exception) {
                     // Only what the site took gets the heart.
                     failed = e
-                    if (e is CloudflareChallenge) break
+                    if (e is CloudflareChallenge || e is FavoriteCheckCancelled) break
                     continue
                 }
-                for (f in (feedTabs + listOf(main, favs, danFavs)).distinct()) {
-                    val i = f.posts.indexOfFirst { it.key == p.key }
-                    if (i >= 0) f.posts[i] = f.posts[i].copy(isFav = true)
-                }
             }
-            (failed as? CloudflareChallenge)?.let { openCloudflare(it.site) }
             val missed = list.size - done
             say("В избранном: ${done + local.size}" + if (missed > 0) " · не вышло: $missed (${humanError(failed!!)})" else "")
         }
@@ -856,6 +875,7 @@ class Hub(app: Application) : AndroidViewModel(app) {
             feed.mixPages.clear(); feed.mixDone.clear()
         }
         feed.loading = true
+        feed.moreHidden = false
         feed.error = null
         feed.cfSite = null
         if (fresh && feedTabs.any { it === feed }) saveTabs()
@@ -867,14 +887,20 @@ class Hub(app: Application) : AndroidViewModel(app) {
                 // the next one instead of stopping, a few at most.
                 var tries = 0
                 do {
+                    val popular = ids == null && feed.order.startsWith(BEST) && feed.tags.isBlank() && hasBest(feed.site)
+                    val favorites = when (feed) {
+                        danFavs -> danHearts
+                        favs -> e621Hearts
+                        else -> null
+                    }
+                    val read = favorites?.startRead()
                     val got = when {
                         ids != null -> E621.byIds(feed.site, ids.drop((feed.page - 1) * PAGE).take(PAGE)).also {
                             if (feed.page * PAGE >= ids.size) feed.end = true
                         }
                         // The site's own best-of list knows nothing of the rating
                         // filter: it is applied here.
-                        feed.order.startsWith(BEST) && feed.tags.isBlank() && hasBest(feed.site) ->
-                            E621.popular(feed.site, feed.order.removePrefix(BEST), feed.page).filter { it.rating in ratings }
+                        popular -> E621.popular(feed.site, feed.order.removePrefix(BEST), feed.page)
                         feed.site == MIX -> mixRound(feed)
                         else -> E621.posts(feed.site, query(feed), blockTags(), feed.page)
                     }
@@ -886,14 +912,18 @@ class Hub(app: Application) : AndroidViewModel(app) {
                         feed.kept = false
                     }
                     val seen = feed.posts.mapTo(HashSet()) { it.key }
-                    val hearted = feed === danFavs
-                    val added = got.filter { it.key !in seen && !(blockHide && isBlocked(it)) }.map { if (hearted) it.copy(isFav = true) else it }
+                    if (favorites != null && read != null) for (p in got) favorites.receive(read, p.id, true)
+                    val added = got.filter {
+                        (!popular || it.rating in ratings) && !(blockHide && isBlocked(it)) &&
+                            favorites?.value(it.id) != false && seen.add(it.key)
+                    }
                     feed.posts.addAll(added)
                     markDanbooruLikes(feed, added)
                     feed.page++
                     // A mixed feed ends when every site has; one round may bring nothing while a slow site catches up.
                     if (got.isEmpty() && ids == null && feed.site != MIX) feed.end = true
                 } while (added.isEmpty() && !feed.end && ++tries < 5)
+                feed.moreHidden = tries >= 5 && !feed.end
                 if (reset) {
                     // A finger dragging the grid makes this throw: the posts are already in.
                     runCatching { feed.grid.scrollToItem(0) }
@@ -926,9 +956,10 @@ class Hub(app: Application) : AndroidViewModel(app) {
      * is asked again next round instead of skipped.
      */
     private suspend fun mixRound(feed: Feed): List<Post> {
-        val sites = feed.mix.toList().ifEmpty { defaultMix() }.filter { it !in feed.mixDone }
+        val sources = feed.mix.toList().ifEmpty { defaultMix() }
+        val sites = sources.filter { it !in feed.mixDone }
         if (sites.isEmpty()) { feed.end = true; return emptyList() }
-        val r = E621.postsMix(sites.associateWith { feed.mixPages[it] ?: 1 }, query(feed), blockTags())
+        val r = E621.postsMix(sites.associateWith { feed.mixPages[it] ?: 1 }, query(feed), blockTags(), mixLimit(sources.size, sites.size))
         for ((s, n) in r.answered) {
             if (n == 0) feed.mixDone.add(s) else feed.mixPages[s] = (feed.mixPages[s] ?: 1) + 1
         }
@@ -1004,20 +1035,25 @@ class Hub(app: Application) : AndroidViewModel(app) {
      */
     private fun markDanbooruLikes(feed: Feed, posts: List<Post>) {
         if (logins[Site.Danbooru.code] == null || feed === danFavs) return
-        val ids = posts.filter { it.site == Site.Danbooru.code && !it.isFav }.map { it.id }
+        val ids = posts.filter { it.site == Site.Danbooru.code }.map { it.id }
         if (ids.isEmpty()) return
+        val state = danHearts
+        val read = state.startRead(ids)
         viewModelScope.launch {
-            val liked = runCatching { E621.danbooruFaved(ids) }.getOrNull().orEmpty()
-            if (liked.isEmpty()) return@launch
-            for (i in feed.posts.indices) {
-                val p = feed.posts[i]
-                if (p.site == Site.Danbooru.code && p.id in liked && !p.isFav) feed.posts[i] = p.copy(isFav = true)
+            try {
+                for (chunk in ids.distinct().chunked(100)) {
+                    if (state !== danHearts) return@launch
+                    val liked = runCatching { E621.danbooruFaved(chunk) }.getOrNull() ?: return@launch
+                    for (id in chunk) state.receive(read, id, id in liked)
+                }
+            } finally {
+                state.endRead(ids)
             }
         }
     }
 
     fun loadMore(feed: Feed) {
-        if (feed.error == null) load(feed, reset = false)
+        if (feed.error == null && !feed.moreHidden) load(feed, reset = false)
     }
 
     /** Where the person was before a search took them elsewhere: the feed as it was, and what lay open over it. */
@@ -1122,6 +1158,13 @@ class Hub(app: Application) : AndroidViewModel(app) {
         val move = on != null && on != site && !(keepMix && site == MIX)
         if (move || t != main.tags || tab != Tab.Feed || viewer != null || page != null) keepSpot()
         if (move) moveTo(on!!)
+        // Save the previous order in history first. A later manual sort still wins.
+        val sources = when {
+            on != null && on != MIX -> listOf(on)
+            site == MIX -> main.mix.toList().ifEmpty { defaultMix() }
+            else -> listOf(site)
+        }
+        main.order = searchOrder(main.order, t) { tag -> sources.any { tagCats[catKey(it, tag)] == 1 } }
         main.tags = t
         // The search screen shows what the feed searches, minus its filter cards.
         showTokens(t)
@@ -1143,6 +1186,7 @@ class Hub(app: Application) : AndroidViewModel(app) {
 
     fun open(feed: Feed, index: Int) {
         if (picking) { feed.posts.getOrNull(index)?.let(::togglePick); return }
+        if (feed.local) markDanbooruLikes(feed, feed.posts.drop(index).take(PAGE))
         under.clear()
         viewer = feed to index
     }
@@ -1156,6 +1200,7 @@ class Hub(app: Application) : AndroidViewModel(app) {
 
     /** Posts over the viewer, at [index], back returning to the post under them. */
     fun openOver(feed: Feed, index: Int) {
+        markDanbooruLikes(feed, feed.posts)
         viewer?.let { under.add(Opened(it.first, viewerPage, false)) }
         while (under.size > 20) under.removeAt(0)
         viewer = feed to index
@@ -1194,6 +1239,7 @@ class Hub(app: Application) : AndroidViewModel(app) {
                 if (feed.posts.isNotEmpty()) openOver(feed, i)
             } else {
                 under.clear(); viewer = null
+                markDanbooruLikes(feed, feed.posts)
                 page = Page.Posts(title, note, feed)
             }
         }
@@ -1204,7 +1250,10 @@ class Hub(app: Application) : AndroidViewModel(app) {
         val o = under.removeLastOrNull()
         reopenComments = o?.comments == true
         viewer = o?.let { it.feed to it.page.coerceIn(0, (it.feed.posts.size - 1).coerceAtLeast(0)) }?.takeIf { it.first.posts.isNotEmpty() }
-        if (viewer == null) under.clear()
+        if (viewer == null) {
+            under.clear()
+            for (list in listOf(favs, danFavs)) list.posts.removeAll { !faved(it) && !hearts(it.source).busy(it.id) }
+        }
     }
 
     fun setRating(r: String, on: Boolean) = chooseRatings(if (on) ratings + r else ratings - r)
@@ -1249,6 +1298,7 @@ class Hub(app: Application) : AndroidViewModel(app) {
                 E621.auth(u, k)
                 prefs.edit().putString("user", u).putString("key", k).apply()
                 user = u
+                resetFavorites(Site.E621)
                 draftKey = ""
                 sets.clear(); setsLoaded = false
                 favs.tags = "fav:$u"; favs.posts.clear(); favs.error = null
@@ -1270,6 +1320,7 @@ class Hub(app: Application) : AndroidViewModel(app) {
         prefs.edit().remove("user").remove("key").apply()
         forgetSiteSession(E621.BASE)
         user = null
+        resetFavorites(Site.E621)
         sets.clear(); setsLoaded = false
         favs.posts.clear(); favs.tags = ""
         main.posts.clear(); main.error = null
@@ -1312,6 +1363,11 @@ class Hub(app: Application) : AndroidViewModel(app) {
         val was = web
         web = null
         CookieManager.getInstance().flush()
+        favoriteCheck?.let { check ->
+            favoriteCheck = null
+            check.complete(solved)
+            return
+        }
         if (was?.purpose == WebPurpose.Cloudflare && solved) {
             if (was.site != Site.Danbooru.code) say("Проверка завершена")
             val feeds = listOfNotNull(main, favs, danFavs, (page as? Page.Posts)?.feed, viewer?.first)
@@ -1336,8 +1392,28 @@ class Hub(app: Application) : AndroidViewModel(app) {
 
     // --- favourites and likes ----------------------------------------------------------
 
-    /** Hearted: in the site's favourites, or liked on the phone where the site keeps none. */
-    fun faved(p: Post) = if (p.source.favs) p.isFav else p.key in likeKeys
+    private fun hearts(site: Site) = if (site == Site.E621) e621Hearts else danHearts
+
+    private fun resetFavorites(site: Site) {
+        val list = if (site == Site.E621) favs else danFavs
+        list.job?.cancel()
+        list.loading = false
+        list.end = false
+        list.page = 1
+        list.posts.clear()
+        list.error = null
+        list.cfSite = null
+        if (site == Site.E621) e621Hearts = FavoriteState() else danHearts = FavoriteState()
+    }
+
+    /** Hearts belong to the account, not the cached copy of a post. */
+    fun faved(p: Post): Boolean = when (p.source) {
+        Site.Danbooru -> logins[p.site] != null && (danHearts.value(p.id) ?: false)
+        Site.E621 -> user != null && (e621Hearts.value(p.id) ?: p.isFav)
+        else -> p.key in likeKeys
+    }
+
+    fun favoriteCount(p: Post) = hearts(p.source).count(p.id) ?: p.favCount
 
     fun chooseFavSite(code: String) {
         favSite = code
@@ -1353,7 +1429,7 @@ class Hub(app: Application) : AndroidViewModel(app) {
         !Site.of(code).favs -> likeFeeds.getOrPut(code) { Feed().apply { local = true; end = true; site = code; posts.addAll(likes.filter { it.site == code }) } }
         code == "e621" -> favs.takeIf { user != null }
         else -> logins[code]?.first?.let { name ->
-            danFavs.also { if (it.tags != "ordfav:$name") { it.tags = "ordfav:$name"; it.posts.clear(); it.error = null } }
+            danFavs.also { it.tags = "ordfav:${name.replace(' ', '_')}" }
         }
     }
 
@@ -1371,7 +1447,7 @@ class Hub(app: Application) : AndroidViewModel(app) {
         }
         for ((code, f) in likeFeeds) refill(f, likes.filter { it.site == code })
         val all = JSONArray(likes.map { it.toJson() })
-        viewModelScope.launch(Dispatchers.IO) { prefs.edit().putString("likes", all.toString()).apply() }
+        prefs.edit().putString("likes", all.toString()).apply()
     }
 
     /** Votes being sent, by post: a second tap waits for the first answer. */
@@ -1424,23 +1500,45 @@ class Hub(app: Application) : AndroidViewModel(app) {
         if (if (s == Site.E621) user == null else logins[s.code] == null) {
             say("Избранное — после входа в ${s.title}"); return
         }
-        val on = !p.isFav
-        feed.posts[index] = p.copy(isFav = on, favCount = p.favCount + if (on) 1 else -1)
+        if (hearts(s).busy(p.id)) return
+        val on = !faved(p)
         viewModelScope.launch {
             try {
-                E621.favorite(p.site, p.id, on)
-                val list = if (s == Site.E621) favs else danFavs
-                if (feed !== list && list.posts.isNotEmpty()) {
-                    list.posts.removeAll { it.key == p.key }
-                    if (on) list.posts.add(0, p.copy(isFav = true, favCount = p.favCount + 1))
-                }
+                saveFavorite(p, on)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
             } catch (e: Exception) {
-                val i = feed.posts.indexOfFirst { it.key == p.key }
-                if (i >= 0) feed.posts[i] = p
-                if (e is CloudflareChallenge) openCloudflare(e.site) else say(e.message ?: "Не вышло")
+                say(if (e is CloudflareChallenge) "Cloudflare не дал изменить избранное. Попробуйте позже" else humanError(e))
             }
         }
     }
+
+    private suspend fun saveFavorite(p: Post, on: Boolean) {
+        val state = hearts(p.source)
+        val count = (favoriteCount(p) + if (on) 1 else -1).coerceAtLeast(0)
+        state.save(p.id, on, count, verify = { e ->
+            if (web != null || e.site != p.site || state !== hearts(p.source)) throw e
+            val check = kotlinx.coroutines.CompletableDeferred<Boolean>()
+            favoriteCheck = check
+            openCloudflare(e.site)
+            if (!check.await()) throw FavoriteCheckCancelled()
+        }) {
+            if (state !== hearts(p.source)) throw ApiError("Аккаунт изменился")
+            E621.favorite(p.site, p.id, on)
+        }
+        if (state !== hearts(p.source)) throw ApiError("Аккаунт изменился")
+        val list = if (p.source == Site.E621) favs else danFavs
+        // Keep the current pager stable until it closes.
+        if (viewer?.first !== list && under.none { it.feed === list }) {
+            val loaded = list.posts.isNotEmpty() || list.end
+            list.posts.removeAll { it.key == p.key }
+            if (on && loaded && p.rating in ratings && !(blockHide && p.blocked)) {
+                list.posts.add(0, p.copy(isFav = true, favCount = count))
+            }
+        }
+    }
+
+    private class FavoriteCheckCancelled : Exception("Проверка отменена")
 
     /** Outlives the settings screen: leaving it mid-restore still ends in the restart. */
     fun restoreBackup(uri: android.net.Uri) {
