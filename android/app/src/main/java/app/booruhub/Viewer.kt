@@ -566,6 +566,24 @@ private fun InfoPanel(
             }
         }
 
+        val dl = Downloads.items.firstOrNull { it.postId == p.uid }
+        val action = when (dl?.state) {
+            null -> "Скачать"
+            DlState.Queued -> "В очереди"
+            DlState.Paused -> "Продолжить"
+            DlState.Running -> when {
+                dl.publishing -> "Сохраняю"
+                dl.total > 0 -> "${dl.done * 100 / dl.total}%"
+                dl.done > 0 -> bytes(dl.done)
+                else -> "Загрузка"
+            }
+            DlState.Failed -> "Повторить"
+            DlState.Done -> "Открыть"
+        }
+        if (dl?.state == DlState.Done) Text("Сохранено · BooruHub/${dl.file}", style = T.tiny.copy(color = C.Good),
+            modifier = Modifier.padding(horizontal = 18.dp), maxLines = 1, overflow = TextOverflow.Ellipsis)
+        if (dl?.state == DlState.Failed) Text(dl.error.orEmpty(), style = T.small.copy(color = C.Bad),
+            modifier = Modifier.padding(horizontal = 18.dp))
         Row(Modifier.padding(horizontal = 18.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(
                 Modifier
@@ -573,12 +591,23 @@ private fun InfoPanel(
                     .height(48.dp)
                     .clip(RoundedCornerShape(15.dp))
                     .background(C.Glow)
-                    .clickable { hub.download(p) },
+                    .clickable {
+                        when (dl?.state) {
+                            DlState.Done -> Downloads.open(ctx, dl, hub)
+                            DlState.Paused -> Downloads.toggle(dl)
+                            DlState.Running, DlState.Queued -> if (!dl.publishing) Downloads.toggle(dl)
+                            else -> hub.download(p)
+                        }
+                    },
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
             ) {
-                Ico(Icons.Download, Color.White, size = 18.dp)
-                Text("Скачать", style = T.card.copy(fontSize = 14.sp, color = Color.White), maxLines = 1)
+                Ico(when (dl?.state) {
+                    DlState.Done -> Icons.Check
+                    DlState.Failed -> Icons.Refresh
+                    else -> Icons.Download
+                }, Color.White, size = 18.dp)
+                Text(action, style = T.card.copy(fontSize = 14.sp, color = Color.White), maxLines = 1)
             }
             HeartSquare(p.key, hub.faved(p)) { hub.toggleFav(feed, index) }
             Box(

@@ -51,6 +51,12 @@ import coil3.compose.AsyncImage
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import okhttp3.Request
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -59,10 +65,23 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 
+internal fun downloadSize(code: Int, range: String?, offset: Long, length: Long, expected: Long): Long {
+    val total = if (code == 206) {
+        val fields = Regex("bytes ([0-9]+)-([0-9]+)/([0-9]+)").matchEntire(range.orEmpty())?.groupValues
+        val end = fields?.get(2)?.toLongOrNull()
+        val size = fields?.get(3)?.toLongOrNull()
+        if (fields?.get(1)?.toLongOrNull() != offset || end == null || size == null || end < offset ||
+            end >= size || length >= 0 && length != end - offset + 1) throw ApiError("неверный диапазон докачки")
+        size
+    } else length
+    if (total == 0L || total > 0 && expected > 0 && expected != total) throw ApiError("размер ответа не совпадает с оригиналом")
+    return if (total > 0) total else expected
+}
+
 enum class DlState { Queued, Running, Paused, Done, Failed }
 
 /** One file in the queue; its numbers are state, so the screen follows them. */
-class Dl(val postId: Long, val file: String, val url: String, val thumb: String?, val isVideo: Boolean, val site: String = "e621") {
+class Dl(val postId: Long, val file: String, val url: String, val thumb: String?, val isVideo: Boolean, val site: String = "e621", val expected: Long = 0) {
     var state by mutableStateOf(DlState.Queued)
     var done by mutableLongStateOf(0L)
     var total by mutableLongStateOf(0L)
@@ -71,14 +90,17 @@ class Dl(val postId: Long, val file: String, val url: String, val thumb: String?
     var uri by mutableStateOf<String?>(null)
     var finishedAt = 0L
     /** Set while the finished file moves to the gallery, so it moves once. */
-    var publishing = false
+    var publishing by mutableStateOf(false)
+    var readyToSave = false
+    var transfer: Job? = null
+    @Volatile var call: okhttp3.Call? = null
+    val lock = Mutex()
+    val direct get() = site == "danbooru"
 }
 
 /**
- * The download queue, run by the Rust core (crates/core/src/download.rs):
- * two files at a time, each growing in a ".part" in the cache and resumed
- * with a Range request after a pause. This side starts and stops files, polls
- * their progress twice a second while any runs, and hands finished ones to
+ * Danbooru uses the viewer's HTTP client. Other sites use the Rust queue.
+ * Both write resumable cache files and hand finished downloads to
  * MediaStore under Pictures/BooruHub (videos under Movies/BooruHub) — no
  * permission needed on Android 10 and later.
  */
@@ -104,6 +126,8 @@ object Downloads {
     /** One thread for the queue's calls: a pause and a start tapped in a row reach the core in that order. */
     @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
     private val queue = Dispatchers.IO.limitedParallelism(1)
+
+    private val transfers = Semaphore(2)
 
     private fun core(m: String, vararg args: Pair<String, Any?>) = scope.launch(queue) {
         runCatching { Core.request(m, *args) }
@@ -140,8 +164,12 @@ object Downloads {
         val url = p.fileUrl ?: return false
         // Ids repeat across sites: the queue keys files by site and id together.
         if (items.any { it.postId == p.uid && it.state != DlState.Failed }) return false
+        items.firstOrNull { it.postId == p.uid && it.direct && it.url == url }?.let {
+            if (paused) it.state = DlState.Paused else start(it)
+            return true
+        }
         items.removeAll { it.postId == p.uid }
-        val d = Dl(p.uid, "${p.site}_${p.id}.${p.ext}", url, p.previewUrl, p.isVideo, p.site)
+        val d = Dl(p.uid, "${p.site}_${p.id}.${p.ext}", url, p.previewUrl, p.isVideo, p.site, if (p.site == "danbooru" && !p.isVideo) p.size else 0)
         items.add(0, d)
         if (paused) d.state = DlState.Paused else start(d)
         return true
@@ -150,27 +178,128 @@ object Downloads {
     private fun start(d: Dl) {
         d.state = DlState.Queued
         d.error = null
-        core("dl_start", "id" to d.postId, "url" to d.url, "part" to part(d).path)
+        if (d.direct) {
+            d.transfer = scope.launch {
+                try {
+                    d.lock.withLock {
+                        transfers.withPermit { withContext(Dispatchers.IO) { receive(d) } }
+                    }
+                    finish(d)
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    ensureActive()
+                    d.error = "Danbooru · " + when (e) {
+                        is java.net.UnknownHostException -> "не найден сервер файлов"
+                        is java.net.SocketTimeoutException -> "истекло время ожидания файла"
+                        is java.net.ConnectException -> "нет соединения с сервером файлов"
+                        else -> humanError(e)
+                    }
+                    d.state = DlState.Failed
+                } finally {
+                    if (d.transfer == coroutineContext[Job]) d.speed = 0
+                }
+            }
+            return
+        }
+        scope.launch {
+            try {
+                withContext(queue) { Core.request("dl_start", "id" to d.postId, "url" to d.url, "part" to part(d).path) }
+            } catch (e: Exception) {
+                if (d.state == DlState.Queued) {
+                    d.error = "Запуск · ${humanError(e)}"
+                    d.state = DlState.Failed
+                }
+            }
+        }
         poll()
     }
 
+    // Use the viewer's proxy, DNS and cookie handling for Danbooru originals.
+    private suspend fun receive(d: Dl) {
+        val file = part(d)
+        file.parentFile?.mkdirs()
+        val start = file.length()
+        if (start > 0 && start == d.total && start == d.done && d.readyToSave) {
+            return
+        }
+        val request = Request.Builder().url(d.url).header("Accept-Encoding", "identity")
+        if (start > 0) request.header("Range", "bytes=$start-")
+        val call = Net.client.newCall(request.build())
+        d.call = call
+        try {
+            kotlin.coroutines.coroutineContext.ensureActive()
+            withContext(Dispatchers.Main) { d.state = DlState.Running; d.done = start; d.total = d.expected }
+            call.execute().use { response ->
+                val body = response.body ?: throw ApiError("сервер не вернул файл")
+                if (response.header("cf-mitigated") == "challenge") throw ApiError("Cloudflare не отдал файл")
+                if (response.code == 416 && start > 0) {
+                    file.delete()
+                    throw ApiError("докачка недоступна, повторите с начала")
+                }
+                if (!response.isSuccessful) throw ApiError("сервер файлов вернул HTTP ${response.code}")
+                val type = body.contentType()
+                if (type?.type == "text" || type?.subtype == "json") throw ApiError("вместо файла пришла страница или текст ошибки")
+                val offset = if (response.code == 206) start else 0L
+                val total = downloadSize(response.code, response.header("Content-Range"), offset, body.contentLength(), d.expected)
+                withContext(Dispatchers.Main) { d.done = offset; d.total = total }
+                var done = offset
+                var last = done
+                var tick = android.os.SystemClock.elapsedRealtime()
+                body.byteStream().use { input ->
+                    java.io.FileOutputStream(file, offset > 0).use { output ->
+                        val buffer = ByteArray(65536)
+                        while (true) {
+                            kotlin.coroutines.coroutineContext.ensureActive()
+                            val n = input.read(buffer)
+                            if (n < 0) break
+                            output.write(buffer, 0, n)
+                            done += n
+                            val now = android.os.SystemClock.elapsedRealtime()
+                            if (now - tick >= 350) {
+                                withContext(Dispatchers.Main) {
+                                    d.done = done; d.total = total; d.speed = (done - last) * 1000 / (now - tick)
+                                }
+                                tick = now
+                                last = done
+                            }
+                        }
+                    }
+                }
+                if (done == 0L || total > 0 && done != total) {
+                    if (done > total) file.delete()
+                    throw ApiError("получено $done из $total байт")
+                }
+                withContext(Dispatchers.Main) { d.done = done; d.total = done; d.readyToSave = true }
+            }
+        } finally {
+            d.call = null
+        }
+    }
+
+    private fun stopDirect(d: Dl) {
+        d.transfer?.cancel()
+        d.call?.cancel()
+    }
+
     private fun pause(d: Dl) {
+        if (d.publishing) return
         d.state = DlState.Paused
         d.speed = 0
-        core("dl_pause", "id" to d.postId)
+        if (d.direct) stopDirect(d) else core("dl_pause", "id" to d.postId)
     }
 
     /** Follows the core's progress while anything is queued or running. */
     private fun poll() {
         if (polling?.isActive == true) return
         polling = scope.launch {
-            while (items.any { it.state == DlState.Queued || it.state == DlState.Running }) {
+            while (items.any { !it.direct && (it.state == DlState.Queued || it.state == DlState.Running) }) {
                 delay(if (shown) 500 else 5_000)
                 val list = withContext(Dispatchers.IO) { runCatching { Core.request("dl_status") as? JSONArray }.getOrNull() } ?: continue
                 for (i in 0 until list.length()) {
                     val st = list.getJSONObject(i)
                     val d = items.firstOrNull { it.postId == st.optLong("id") } ?: continue
-                    if (d.state == DlState.Paused || d.state == DlState.Done || d.publishing) continue
+                    if (d.direct || d.state == DlState.Paused || d.state == DlState.Done || d.state == DlState.Failed || d.publishing) continue
                     d.done = st.optLong("done"); d.total = st.optLong("total"); d.speed = st.optLong("speed")
                     when (st.optString("state")) {
                         "queued" -> d.state = DlState.Queued
@@ -198,16 +327,19 @@ object Downloads {
                 d.state = DlState.Done
                 persist()
             } catch (e: Exception) {
-                d.error = humanError(e)
+                d.error = "Сохранение · ${humanError(e)}"
                 d.state = DlState.Failed
             }
             d.publishing = false
-            core("dl_remove", "id" to d.postId, "part" to part(d).path)
+            if (d.direct) {
+                if (d.state == DlState.Done) part(d).delete()
+            } else core("dl_remove", "id" to d.postId, "part" to part(d).path)
         }
     }
 
     private fun publish(d: Dl): String {
         val part = part(d)
+        if (part.length() == 0L || d.total > 0 && part.length() != d.total) throw ApiError("файл неполный")
         val ext = d.file.substringAfterLast('.').lowercase()
         val mime = when (ext) {
             "jpg", "jpeg" -> "image/jpeg"; "png" -> "image/png"; "gif" -> "image/gif"; "webp" -> "image/webp"
@@ -234,13 +366,33 @@ object Downloads {
         try {
             val out = resolver.openOutputStream(uri) ?: throw ApiError("галерея не открыла файл на запись")
             out.use { o -> part.inputStream().use { it.copyTo(o) } }
-            resolver.update(uri, ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) }, null, null)
+            val updated = resolver.update(uri, ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) }, null, null)
+            if (updated != 1) throw ApiError("Android не опубликовал файл")
+            val size = resolver.openFileDescriptor(uri, "r")?.use { it.statSize }
+            if (size == null || size >= 0 && size != part.length()) throw ApiError("не удалось проверить сохранённый файл")
         } catch (e: Exception) {
             // No empty entry left behind in the gallery.
             runCatching { resolver.delete(uri, null, null) }
             throw e
         }
         return uri.toString()
+    }
+
+    fun open(ctx: Context, d: Dl, hub: Hub) {
+        scope.launch {
+            val uri = d.uri?.let(Uri::parse)
+            val exists = uri != null && withContext(Dispatchers.IO) {
+                runCatching { ctx.contentResolver.openFileDescriptor(uri, "r")?.use { it.statSize != 0L } == true }.getOrDefault(false)
+            }
+            if (!exists) {
+                d.state = DlState.Failed
+                d.error = "Файл недоступен. Скачайте его заново"
+                persist()
+                hub.say(d.error.orEmpty())
+            } else runCatching {
+                ctx.startActivity(Intent(Intent.ACTION_VIEW).setData(uri).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION))
+            }.onFailure { hub.say("Нечем открыть файл") }
+        }
     }
 
     fun pauseAll() {
@@ -261,8 +413,13 @@ object Downloads {
 
     /** Clears what the chosen tab shows; files already saved stay in the gallery. */
     fun clear(tab: Int) {
-        val drop = items.filter { inTab(it, tab) }
-        drop.filter { it.state != DlState.Done }.forEach { core("dl_remove", "id" to it.postId, "part" to part(it).path) }
+        val drop = items.filter { !it.publishing && inTab(it, tab) }
+        drop.filter { it.state != DlState.Done }.forEach {
+            if (it.direct) {
+                stopDirect(it)
+                part(it).delete()
+            } else core("dl_remove", "id" to it.postId, "part" to part(it).path)
+        }
         items.removeAll(drop)
         persist()
     }
@@ -326,11 +483,7 @@ fun DownloadsScreen(hub: Hub) {
                 items(shown, key = { it.postId }) { d ->
                     DlCard(d) {
                         if (d.state == DlState.Done) {
-                            d.uri?.let { u ->
-                                runCatching {
-                                    ctx.startActivity(Intent(Intent.ACTION_VIEW).setData(Uri.parse(u)).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION))
-                                }.onFailure { hub.say("Нечем открыть файл") }
-                            }
+                            Downloads.open(ctx, d, hub)
                         } else Downloads.toggle(d)
                     }
                 }
@@ -372,7 +525,7 @@ private fun DlCard(d: Dl, onClick: () -> Unit) {
     }
     val stateText = when (d.state) {
         DlState.Queued -> "в очереди"
-        DlState.Running -> "загрузка"
+        DlState.Running -> if (d.publishing) "сохранение в галерею" else "загрузка"
         DlState.Paused -> "пауза · тап — продолжить"
         DlState.Done -> "готово · ${ago(d.finishedAt)}"
         DlState.Failed -> "тап — повторить"
@@ -400,7 +553,7 @@ private fun DlCard(d: Dl, onClick: () -> Unit) {
                 Text(d.file, style = T.mono.copy(fontSize = 12.sp, color = C.Text), maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
                 Text(pct, style = T.mono.copy(fontSize = 10.5.sp, color = pctColor, fontWeight = FontWeight.SemiBold))
             }
-            Text(meta, style = T.mono.copy(fontSize = 10.5.sp, color = C.N500), maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(meta, style = T.mono.copy(fontSize = 10.5.sp, color = if (d.error != null) C.Bad else C.N500), maxLines = if (d.error != null) 4 else 1, overflow = TextOverflow.Ellipsis)
             Box(Modifier.fillMaxWidth().height(4.dp).clip(S.pill).background(Color(0x14FFFFFF))) {
                 Box(Modifier.fillMaxWidth(if (d.state == DlState.Done) 1f else frac.coerceAtLeast(0.02f)).height(4.dp).clip(S.pill).background(barColor))
             }
