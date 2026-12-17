@@ -264,6 +264,10 @@ fun Field(
                     if (value.isEmpty()) Text(placeholder, style = T.body.copy(color = C.N600))
                     inner()
                 }
+                if (leading == Icons.Search && value.isNotEmpty()) {
+                    Box(Modifier.size(40.dp).clip(CircleShape).clickable(onClickLabel = "Очистить поиск") { onChange("") },
+                        contentAlignment = Alignment.Center) { Ico(Icons.Close, C.N400, 18.dp) }
+                }
             }
         },
     )

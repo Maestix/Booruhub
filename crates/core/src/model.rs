@@ -198,6 +198,10 @@ pub struct Coll {
     pub id: i64,
     pub name: String,
     #[serde(default)]
+    pub pinned: bool,
+    #[serde(default)]
+    pub parent: Option<i64>,
+    #[serde(default)]
     pub color: u32,
     #[serde(default)]
     pub updated: i64,

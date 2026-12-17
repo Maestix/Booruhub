@@ -163,6 +163,12 @@ fun ViewerScreen(hub: Hub, feed: Feed, start: Int) {
     var touching by remember { mutableStateOf(false) }
     var playing by remember { mutableStateOf(false) }
     val current = feed.posts.getOrNull(pager.currentPage)
+    LaunchedEffect(current?.key, hub.recording) {
+        if (current != null && hub.recording) {
+            delay(450)
+            hub.recordView(current)
+        }
+    }
     val onVideo = current != null && current.isVideo && current.videoUrl != null
     // The notes of the post on screen, fetched when it has any.
     var notes by remember { mutableStateOf<Pair<String, List<Note>>?>(null) }
@@ -219,7 +225,7 @@ fun ViewerScreen(hub: Hub, feed: Feed, start: Int) {
                 awaitEachGesture {
                     awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
                     revealing = !chrome
-                    chrome = true
+                    if (feed.posts.getOrNull(pager.currentPage)?.isVideo == true) chrome = true
                     touching = true
                     touches++
                     // Nothing hides while a finger stays down, however long it drags.
@@ -231,7 +237,15 @@ fun ViewerScreen(hub: Hub, feed: Feed, start: Int) {
                 }
             },
     ) {
-        HorizontalPager(pager, beyondViewportPageCount = 1, key = { feed.posts.getOrNull(it)?.key ?: it }) { page ->
+        HorizontalPager(pager, modifier = Modifier.pointerInput(zoomed, onVideo) {
+            if (zoomed || onVideo) return@pointerInput
+            var distance = 0f
+            val threshold = 100.dp.toPx()
+            detectVerticalDragGestures(
+                onDragStart = { distance = 0f },
+                onDragEnd = { if (distance > threshold) hub.closeViewer() },
+            ) { _, dy -> distance += dy }
+        }, beyondViewportPageCount = 1, key = { feed.posts.getOrNull(it)?.key ?: it }) { page ->
             val p = feed.posts.getOrNull(page) ?: return@HorizontalPager
             // A blacklisted post (kept blurred in the grid) stays blurred here
             // until asked for, and nothing of it loads in full before that.
@@ -265,7 +279,12 @@ fun ViewerScreen(hub: Hub, feed: Feed, start: Int) {
                 val url = if (page == pager.currentPage) p.viewUrl(hub.original) else p.thumbUrl
                 val shown = notes?.takeIf { showNotes && it.first == p.key && page == pager.currentPage }?.second.orEmpty()
                 Still(
-                    url, p.thumbUrl, p.ratio, if (zoomed) 0 else panel, shown, p.width, p.height,
+                    url, p.thumbUrl, p.ratio, if (zoomed || !chrome) 0 else panel, shown, p.width, p.height,
+                    onTap = { chrome = !chrome },
+                    onLike = if (!hub.doubleLike) null else ({
+                        if (!hub.faved(p)) hub.toggleFav(feed, page)
+                        chrome = true
+                    }),
                     onZoomed = { if (page == pager.currentPage) zoomed = it },
                 ) { if (page == pager.currentPage) loadedPage = page }
             }
@@ -562,7 +581,14 @@ private fun InfoPanel(
                 Text("Скачать", style = T.card.copy(fontSize = 14.sp, color = Color.White), maxLines = 1)
             }
             HeartSquare(p.key, hub.faved(p)) { hub.toggleFav(feed, index) }
-            Square(Icons.Folder, if (hub.colls.any { c -> c.posts.any { it.key == p.key } }) C.Violet300 else C.N300, C.Tint, onCollect)
+            Box(
+                Modifier.size(48.dp).clip(RoundedCornerShape(15.dp)).background(C.Tint)
+                    .combinedClickable(onClickLabel = "В коллекцию", onLongClickLabel = "В последнюю коллекцию",
+                        onLongClick = { hub.quickCollect(p, onCollect) }, onClick = onCollect),
+                contentAlignment = Alignment.Center,
+            ) {
+                Ico(Icons.Folder, if (hub.colls.any { c -> c.posts.any { it.key == p.key } }) C.Violet300 else C.N300, size = 20.dp)
+            }
             Square(Icons.Share, C.N300, C.Tint) {
                 val send = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, p.webUrl)
                 runCatching { ctx.startActivity(Intent.createChooser(send, null)) }
@@ -679,12 +705,16 @@ private fun size(n: Long) = if (n > 0) bytes(n) else "—"
 private fun Still(
     url: String?, placeholder: String?, ratio: Float, panel: Int,
     notes: List<Note> = emptyList(), w: Int = 0, h: Int = 0,
+    onTap: () -> Unit = {},
+    onLike: (() -> Unit)? = null,
     onZoomed: (Boolean) -> Unit = {},
     onLoaded: () -> Unit = {},
 ) {
     var scale by remember { mutableFloatStateOf(1f) }
     // Told once each way, not on every frame of a pinch.
     val zoomedIn by remember { derivedStateOf { scale > 1.01f } }
+    val tap by rememberUpdatedState(onTap)
+    val like by rememberUpdatedState(onLike)
     val reportZoom by rememberUpdatedState(onZoomed)
     LaunchedEffect(zoomedIn) { reportZoom(zoomedIn) }
     var offset by remember { mutableStateOf(Offset.Zero) }
@@ -717,7 +747,12 @@ private fun Still(
             .onSizeChanged { size = it }
             .pointerInput(Unit) {
                 detectTapGestures(
+                    onTap = { tap() },
                     onDoubleTap = { at ->
+                        if (!zoomedIn && like != null) {
+                            like?.invoke()
+                            return@detectTapGestures
+                        }
                         val fromS = scale
                         val fromO = offset
                         val toS: Float

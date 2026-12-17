@@ -20,17 +20,17 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.withLock
 
-enum class Tab { Feed, Search, Downloads, More }
+enum class Tab { Feed, Search, Library, Downloads, Settings }
 
 /** A screen opened over a tab, with a back arrow. */
 sealed interface Page {
     data object Saved : Page
-    data object Settings : Page
     data object Blacklist : Page
     data object Favorites : Page
     data class Collection(val id: Long) : Page
     /** A pool's posts in reading order, or a post's family. */
-    class Posts(val title: String, val note: String, val feed: Feed) : Page
+    class Artist(val name: String, val feed: Feed) : Page
+    class Posts(val title: String, val note: String, val feed: Feed, val empty: String = "Пусто") : Page
 }
 
 /** A list of posts for one query, paged as the person scrolls. */
@@ -42,6 +42,7 @@ class Feed(tags: String = "") {
     var end by mutableStateOf(false)
     var page = 1
     var job: Job? = null
+    var barsHidden by mutableStateOf(false)
     val grid = LazyStaggeredGridState()
     /** A collection's posts, kept on the phone: nothing to load. */
     var local = false
@@ -112,7 +113,81 @@ fun humanError(e: Exception): String {
 class Hub(app: Application) : AndroidViewModel(app) {
     private val prefs = app.getSharedPreferences("booruhub", Context.MODE_PRIVATE)
 
+    init {
+        C.amoled = prefs.getBoolean("amoled", false)
+        C.accentIndex = prefs.getInt("accent", 0).coerceIn(C.accents.indices)
+    }
+
+    fun chooseTheme(black: Boolean = C.amoled, accent: Int = C.accentIndex) {
+        C.amoled = black
+        C.accentIndex = accent
+        prefs.edit().putBoolean("amoled", black).putInt("accent", accent).apply()
+    }
+
+    var autoHide by mutableStateOf(prefs.getBoolean("autoHide", true))
+        private set
+    var doubleLike by mutableStateOf(prefs.getBoolean("doubleLike", false))
+        private set
+
+    fun chooseAutoHide(on: Boolean) {
+        autoHide = on
+        feedTabs.forEach { it.barsHidden = false }
+        prefs.edit().putBoolean("autoHide", on).apply()
+    }
+
+    fun chooseDoubleLike(on: Boolean) {
+        doubleLike = on
+        prefs.edit().putBoolean("doubleLike", on).apply()
+    }
+
+    // Keep viewing history out of exported settings and saved searches.
+    private val historyStore = app.getSharedPreferences("viewHistory", Context.MODE_PRIVATE)
+    var recording by mutableStateOf(historyStore.getBoolean("enabled", false))
+        private set
+    private var viewed by mutableStateOf(runCatching {
+        val a = JSONArray(historyStore.getString("posts", "[]"))
+        List(a.length()) { postFromJson(a.getJSONObject(it)) }
+    }.getOrDefault(emptyList()))
+
+    fun recordView(p: Post) {
+        if (!recording || p.blocked || viewed.firstOrNull()?.key == p.key) return
+        viewed = (listOf(p) + viewed.filterNot { it.key == p.key }).take(100)
+        val snapshot = viewed
+        viewModelScope.launch {
+            val json = withContext(Dispatchers.Default) { JSONArray(snapshot.map { it.toJson() }).toString() }
+            // An intervening clear or newer view supersedes this write.
+            if (viewed === snapshot) historyStore.edit().putString("posts", json).apply()
+        }
+    }
+
+    fun chooseRecording(on: Boolean) {
+        recording = on
+        historyStore.edit().putBoolean("enabled", on).apply()
+    }
+
+    fun clearViewed() {
+        viewed = emptyList()
+        historyStore.edit().remove("posts").apply()
+    }
+
+    fun openViewed() {
+        val feed = Feed().apply {
+            local = true
+            end = true
+            posts.addAll(viewed.filter { it.rating in ratings })
+        }
+        page = Page.Posts("История", if (recording) "Последние 100" else "Запись выключена", feed,
+            if (recording) "Здесь появятся просмотренные посты" else "Включите историю в настройках просмотра")
+    }
+
     var tab by mutableStateOf(Tab.Feed)
+    var settingsSection by mutableStateOf<SettingsSection?>(null)
+
+    fun openAccounts() {
+        settingsSection = SettingsSection.Accounts
+        page = null
+        tab = Tab.Settings
+    }
     var page by mutableStateOf<Page?>(null)
     /** Search tabs: each a feed with its own query, sort and source. */
     val feedTabs = mutableStateListOf<Feed>()
@@ -178,7 +253,18 @@ class Hub(app: Application) : AndroidViewModel(app) {
     }
 
     fun searchTag(site: String, tag: String, category: String) {
-        if (category == "artist") rememberArtist(site, tag)
+        if (category == "artist") {
+            rememberArtist(site, tag)
+            val feed = Feed(tag)
+            feed.order = ""
+            feed.site = if (this.site == MIX) MIX else site
+            if (feed.site == MIX) feed.mix.addAll(mixSites.toList().ifEmpty { defaultMix() })
+            viewer = null
+            under.clear()
+            page = Page.Artist(tag, feed)
+            load(feed, reset = true)
+            return
+        }
         search(tag, on = site, keepMix = true)
     }
 
@@ -239,8 +325,7 @@ class Hub(app: Application) : AndroidViewModel(app) {
     fun needKey(s: Site) {
         say("${s.title} отвечает только с API-ключом")
         viewer = null; under.clear()
-        tab = Tab.More
-        page = Page.Settings
+        openAccounts()
     }
 
     private fun moveTo(code: String) {
@@ -328,8 +413,22 @@ class Hub(app: Application) : AndroidViewModel(app) {
     private fun savedCall(m: String, vararg args: Pair<String, Any?>, then: (List<Saved>) -> Unit = {}) =
         coreList(m, *args, read = ::savedFrom) { showSaved(it); then(it) }
 
-    private fun collCall(m: String, vararg args: Pair<String, Any?>, then: (List<Coll>) -> Unit = {}) =
-        coreList(m, *args, read = ::collsFrom) { showColls(it); then(it) }
+    private val collectionLock = kotlinx.coroutines.sync.Mutex()
+    private fun collCall(m: String, vararg args: Pair<String, Any?>, then: (List<Coll>) -> Unit = {}) {
+        viewModelScope.launch {
+            collectionLock.withLock {
+                try {
+                    val list = withContext(Dispatchers.IO) { collsFrom(Core.ask(m, *args) as JSONArray) }
+                    showColls(list)
+                    then(list)
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    say(humanError(e))
+                }
+            }
+        }
+    }
 
     // --- 1f: saved queries (crates/core: saved_*) --------------------------------------
 
@@ -346,6 +445,14 @@ class Hub(app: Application) : AndroidViewModel(app) {
     ) {
         say("Запрос сохранён")
         checkSaved(only = it.firstOrNull()?.id)
+    }
+
+    fun followArtist(artist: Page.Artist) {
+        savedCall("saved_add", "name" to artist.name, "query" to artist.name,
+            "site" to artist.feed.site, "sites" to JSONArray(artist.feed.mix.toList())) {
+            say("Подписка добавлена в запросы")
+            checkSaved(only = it.firstOrNull()?.id)
+        }
     }
 
     fun removeSaved(q: Saved) = savedCall("saved_remove", "id" to q.id)
@@ -396,17 +503,36 @@ class Hub(app: Application) : AndroidViewModel(app) {
         f.posts.clear(); f.posts.addAll(posts)
     }
 
-    fun addColl(name: String, first: Post? = null, more: List<Post> = emptyList()) = collCall("coll_add", "name" to name, "post" to first?.toJson()) { list ->
+    fun addColl(name: String, first: Post? = null, more: List<Post> = emptyList(), parent: Long? = null) = collCall("coll_add", "parent" to parent, "name" to name, "post" to first?.toJson()) { list ->
         if (more.isNotEmpty()) list.lastOrNull { it.name == name }?.let { putInColl(it, more, true, already = if (first != null) 1 else 0) }
         else say(if (first != null) "Добавлено в «$name»" else "Коллекция «$name» создана")
     }
 
     fun removeColl(c: Coll) = collCall("coll_remove", "id" to c.id)
+    fun renameColl(c: Coll, name: String) = collCall("coll_edit", "id" to c.id, "name" to name)
+    fun moveColl(c: Coll, parent: Long?) = collCall("coll_edit", "id" to c.id, "parent" to (parent ?: 0L))
+    fun pinColl(c: Coll) = collCall("coll_edit", "id" to c.id, "pinned" to !c.pinned)
+    var collectionSort by mutableStateOf(CollectionSort.entries.firstOrNull { it.name == prefs.getString("collectionSort", null) } ?: CollectionSort.Recent)
+        private set
+
+    fun sortCollections(order: CollectionSort) {
+        collectionSort = order
+        prefs.edit().putString("collectionSort", order.name).apply()
+    }
 
     fun toggleInColl(c: Coll, p: Post) {
         val inside = c.posts.any { it.key == p.key }
         collCall("coll_toggle", "id" to c.id, "post" to p.toJson()) {
             say(if (inside) "Убрано из «${c.name}»" else "Добавлено в «${c.name}»")
+        }
+    }
+
+    fun quickCollect(p: Post, choose: () -> Unit) {
+        val last = colls.maxByOrNull { it.updatedAt } ?: return choose()
+        if (last.posts.any { it.key == p.key }) {
+            say("Уже в «${last.name}»")
+        } else {
+            putInColl(last, listOf(p), true)
         }
     }
 
@@ -871,6 +997,7 @@ class Hub(app: Application) : AndroidViewModel(app) {
         if (!fresh && (feed.loading || feed.end)) return
         feed.job?.cancel()
         if (fresh) {
+            feed.barsHidden = false
             feed.page = 1; feed.end = false; feed.stale = true
             feed.mixPages.clear(); feed.mixDone.clear()
         }
@@ -1370,7 +1497,7 @@ class Hub(app: Application) : AndroidViewModel(app) {
         }
         if (was?.purpose == WebPurpose.Cloudflare && solved) {
             if (was.site != Site.Danbooru.code) say("Проверка завершена")
-            val feeds = listOfNotNull(main, favs, danFavs, (page as? Page.Posts)?.feed, viewer?.first)
+            val feeds = listOfNotNull(main, favs, danFavs, (page as? Page.Posts)?.feed, (page as? Page.Artist)?.feed, viewer?.first)
             for (f in (feeds + feedTabs).distinct()) {
                 if (f.error == null || f.cfSite != was.site) continue
                 if (f === favs && user == null) continue
@@ -1383,8 +1510,7 @@ class Hub(app: Application) : AndroidViewModel(app) {
         if (!name.isNullOrBlank()) draftUser = name
         draftKey = key
         web = null
-        tab = Tab.More
-        page = Page.Settings
+        openAccounts()
         say("Ключ найден — нажмите «Войти»")
     }
 

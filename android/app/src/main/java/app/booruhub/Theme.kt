@@ -4,6 +4,9 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.TextStyle
@@ -20,12 +23,15 @@ import androidx.compose.ui.unit.sp
  * button, the wordmark).
  */
 object C {
-    val Bg = Color(0xFF140F1D)
-    val Surface = Color(0xFF1E1629)
-    val Raised = Color(0xFF251C31)
-    val Sunk = Color(0xFF0F0A16)
+    var amoled by mutableStateOf(false)
+    var accentIndex by mutableStateOf(0)
+    val accents = listOf(Color(0xFFEE82C4), Color(0xFF76D6C3), Color(0xFF8BBCFF), Color(0xFFFFB782))
+    val Bg get() = if (amoled) Color.Black else Color(0xFF140F1D)
+    val Surface get() = if (amoled) Color(0xFF101012) else Color(0xFF1E1629)
+    val Raised get() = if (amoled) Color(0xFF1B1B20) else Color(0xFF251C31)
+    val Sunk get() = if (amoled) Color.Black else Color(0xFF0F0A16)
     val Text = Color(0xFFEFE8F5)
-    val Accent = Color(0xFFEE82C4)
+    val Accent get() = accents[accentIndex]
     val Violet = Color(0xFFA98CE8)
     val Violet300 = Color(0xFFCBBAF4)
     val Violet600 = Color(0xFF8A6DCA)
@@ -41,7 +47,7 @@ object C {
     val Hair = Color(0x1AEFE8F5)
     val Tint = Color(0x0FEFE8F5)
 
-    val Glow = Brush.linearGradient(listOf(Accent, Violet))
+    val Glow get() = Brush.linearGradient(listOf(Accent, Violet))
 }
 
 /** The cute voice: the wordmark and screen titles only. */

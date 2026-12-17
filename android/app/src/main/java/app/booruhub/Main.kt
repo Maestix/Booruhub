@@ -174,7 +174,8 @@ fun App(hub: Hub) {
                 ) { f -> FeedScreen(hub, f, empty = "Ничего не нашлось") }
                 Tab.Search -> SearchScreen(hub)
                 Tab.Downloads -> DownloadsScreen(hub)
-                Tab.More -> CollectionsScreen(hub)
+                Tab.Library -> CollectionsScreen(hub)
+                Tab.Settings -> AccountScreen(hub)
             }
         }
 
@@ -195,10 +196,10 @@ fun App(hub: Hub) {
             if (page != null) Box(Modifier.fillMaxSize().background(C.Bg)) {
                 when (page) {
                     Page.Saved -> SavedScreen(hub)
-                    Page.Settings -> AccountScreen(hub)
                     Page.Blacklist -> BlacklistScreen(hub)
                     Page.Favorites -> FavoritesScreen(hub)
-                    is Page.Posts -> FeedScreen(hub, page.feed, empty = "Пусто", title = page.title, note = page.note, onBack = { hub.page = null })
+                    is Page.Artist -> ArtistScreen(hub, page)
+                    is Page.Posts -> FeedScreen(hub, page.feed, empty = page.empty, title = page.title, note = page.note, onBack = { hub.page = null })
                     is Page.Collection -> {
                         val c = hub.colls.firstOrNull { it.id == page.id }
                         val feed = hub.collFeed(page.id)
@@ -221,7 +222,11 @@ fun App(hub: Hub) {
                     (slideOutVertically(tween(180)) { it } + fadeOut(tween(140)))
             },
             label = "bar",
-        ) { choosing -> if (choosing) PickBar(hub) else NavPill(hub) }
+        ) { choosing -> if (choosing) PickBar(hub) else AnimatedVisibility(
+            visible = hub.tab != Tab.Feed || hub.page != null || !hub.autoHide || !hub.main.barsHidden,
+            enter = slideInVertically { it },
+            exit = slideOutVertically { it },
+        ) { NavPill(hub) } }
 
         AnimatedVisibility(
             visible = hub.viewer != null,
@@ -300,11 +305,12 @@ private data class NavItem(val tab: Tab, val label: String, val icon: androidx.c
 private val navItems = listOf(
     NavItem(Tab.Feed, "Лента", Icons.Grid),
     NavItem(Tab.Search, "Поиск", Icons.Search),
+    NavItem(Tab.Library, "Библиотека", Icons.Folder),
     NavItem(Tab.Downloads, "Загрузки", Icons.Download),
-    NavItem(Tab.More, "Ещё", Icons.Gear),
+    NavItem(Tab.Settings, "Настройки", Icons.Gear),
 )
 
-private val PillHeight = 62.dp
+private val PillHeight = 52.dp
 private val PillGap = 2.dp
 
 /** How much of the screen the floating pill takes above the system bar. */
@@ -326,16 +332,16 @@ fun NavPill(hub: Hub, modifier: Modifier = Modifier) {
         modifier
             .windowInsetsPadding(WindowInsets.navigationBars)
             // Close to the screen's edge, as in the design.
-            .padding(start = 16.dp, end = 16.dp, bottom = PillGap)
+            .padding(start = 8.dp, end = 8.dp, bottom = PillGap)
             .fillMaxWidth()
             .height(PillHeight)
             .clip(shape)
-            .background(Color(0xFF231D2F))
+            .background(if (C.amoled) C.Surface else Color(0xFF231D2F))
             .border(1.dp, Color(0x14FFFFFF), shape)
             .padding(horizontal = 7.dp),
         contentAlignment = Alignment.CenterStart,
     ) {
-        val gap = 4.dp
+        val gap = 1.dp
         val w = (maxWidth - gap * (navItems.size - 1)) / navItems.size
         val at = navItems.indexOfFirst { it.tab == hub.tab }.coerceAtLeast(0)
         // The highlight slides to the chosen button and settles with a little give.
@@ -344,7 +350,7 @@ fun NavPill(hub: Hub, modifier: Modifier = Modifier) {
             Modifier
                 .offset(x = x)
                 .width(w)
-                .height(48.dp)
+                .height(42.dp)
                 .clip(RoundedCornerShape(24.dp))
                 .background(C.Violet.copy(alpha = 0.16f)),
         )
@@ -363,13 +369,14 @@ fun NavPill(hub: Hub, modifier: Modifier = Modifier) {
                         .clickable(src, indication = null) {
                             if (hub.tab == item.tab && item.tab == Tab.Feed && hub.page == null) hub.load(hub.main, reset = true)
                             hub.page = null
+                            if (item.tab == Tab.Settings) hub.settingsSection = null
                             hub.tab = item.tab
                         },
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.Center,
                 ) {
-                    Box(Modifier.graphicsLayer { scaleX = pop; scaleY = pop }) { Ico(item.icon, fg, size = 20.dp) }
-                    Text(item.label, style = T.tiny.copy(color = fg, fontSize = 10.5.sp))
+                    Box(Modifier.graphicsLayer { scaleX = pop; scaleY = pop }) { Ico(item.icon, fg, size = 18.dp) }
+                    Text(item.label, style = T.tiny.copy(color = fg, fontSize = if (w < 66.dp) 9.sp else 10.5.sp, lineHeight = 13.sp), maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
                 }
             }
         }
@@ -389,7 +396,7 @@ fun PickBar(hub: Hub, modifier: Modifier = Modifier) {
             .fillMaxWidth()
             .height(PillHeight)
             .clip(shape)
-            .background(Color(0xFF231D2F))
+            .background(if (C.amoled) C.Surface else Color(0xFF231D2F))
             .border(1.dp, C.Accent.copy(alpha = 0.35f), shape)
             .padding(horizontal = 7.dp),
         verticalAlignment = Alignment.CenterVertically,

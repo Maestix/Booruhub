@@ -441,15 +441,64 @@ impl Core {
             "coll_add" => {
                 let first = post_arg(r, "post")?;
                 let name = str_arg(r, "name")?.to_owned();
+                let requested = r.get("parent").and_then(Value::as_i64);
                 self.write_colls(|c| {
+                    let parent = requested.filter(|id| c.iter().any(|x| x.id == *id));
                     let color = c.len() as u32 % COLL_COLORS;
-                    c.push(Coll { id: now_ms(), name, color, updated: now_ms(), posts: first.into_iter().collect() });
+                    let mut id = now_ms();
+                    while c.iter().any(|x| x.id == id) {
+                        id += 1;
+                    }
+                    c.push(Coll { id, parent, name, pinned: false, color, updated: now_ms(), posts: first.into_iter().collect() });
                 })?;
+                Ok(self.colls_json())
+            }
+            "coll_edit" => {
+                let id = int_arg(r, "id")?;
+                let name = r.get("name").and_then(Value::as_str).map(str::trim);
+                let pinned = r.get("pinned").and_then(Value::as_bool);
+                let parent = r.get("parent").and_then(Value::as_i64);
+                if name == Some("") || (name.is_none() && pinned.is_none() && parent.is_none()) {
+                    return Err(bad("name"));
+                }
+                let mut c = self.colls.guard();
+                if let Some(mut next) = parent {
+                    for _ in 0..=c.len() {
+                        if next == 0 {
+                            break;
+                        }
+                        if next == id {
+                            return Err(bad("parent"));
+                        }
+                        next = c.iter().find(|x| x.id == next).ok_or_else(|| bad("parent"))?.parent.unwrap_or(0);
+                    }
+                    if next != 0 {
+                        return Err(bad("parent"));
+                    }
+                }
+                let x = c.iter_mut().find(|x| x.id == id).ok_or_else(|| bad("id"))?;
+                if let Some(parent) = parent {
+                    x.parent = (parent != 0).then_some(parent);
+                }
+                if let Some(name) = name {
+                    x.name = name.to_owned();
+                }
+                if let Some(pinned) = pinned {
+                    x.pinned = pinned;
+                }
+                self.files.save("collections", &*c).map_err(saving)?;
+                drop(c);
                 Ok(self.colls_json())
             }
             "coll_remove" => {
                 let id = int_arg(r, "id")?;
-                self.write_colls(|c| c.retain(|x| x.id != id))?;
+                self.write_colls(|c| {
+                    let parent = c.iter().find(|x| x.id == id).and_then(|x| x.parent);
+                    c.retain(|x| x.id != id);
+                    for child in c.iter_mut().filter(|x| x.parent == Some(id)) {
+                        child.parent = parent;
+                    }
+                })?;
                 Ok(self.colls_json())
             }
             "coll_toggle" => {
@@ -662,18 +711,43 @@ mod tests {
     }
 
     #[test]
+    fn nested_collections() {
+        let (c, dir) = core();
+        let add = || ok(c.call(r#"{"m":"coll_add","name":"Test"}"#));
+        let a = add()[0]["id"].clone();
+        let b = add()[1]["id"].clone();
+        let nested = ok(c.call(&json!({"m":"coll_add","name":"child","parent":b}).to_string()));
+        assert_eq!(nested[2]["parent"], b);
+        let d = nested[2]["id"].clone();
+        let set = |id: &Value, parent: &Value| c.call(&json!({"m":"coll_edit","id":id,"parent":parent}).to_string());
+        ok(set(&b, &a));
+        for invalid in [&d, &a, &json!(-1)] {
+            assert_eq!(serde_json::from_str::<Value>(&set(&a, invalid)).unwrap()["err"]["kind"], "bad");
+        }
+        let list = ok(c.call(&json!({"m":"coll_remove","id":b}).to_string()));
+        assert_eq!(list[1]["parent"], a);
+        assert!(ok(set(&d, &json!(0)))[1]["parent"].is_null());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
     fn collections_live_on_disk() {
         let (c, dir) = core();
         let post = json!({ "id": 7, "rating": "s", "tags": { "general": ["fox"] } });
         let list = ok(c.call(&json!({ "m": "coll_add", "name": "Foxes", "post": post }).to_string()));
         let id = list[0]["id"].as_i64().unwrap();
         assert_eq!(list[0]["posts"][0]["id"], 7);
+        let edited = ok(c.call(&json!({"m":"coll_edit","id":id,"name":" Forest ","pinned":true}).to_string()));
+        assert_eq!(edited[0]["posts"], list[0]["posts"]);
         let list = ok(c.call(&json!({ "m": "coll_toggle", "id": id, "post": post }).to_string()));
         assert_eq!(list[0]["posts"].as_array().unwrap().len(), 0);
 
         // A second core over the same folder sees the same collection.
         let again = Core::new(&dir, "test", None);
-        assert_eq!(ok(again.call(r#"{"m":"colls_list"}"#))[0]["name"], "Foxes");
+        let loaded = ok(again.call(r#"{"m":"colls_list"}"#));
+        assert_eq!(loaded[0]["name"], "Forest");
+        assert_eq!(loaded[0]["pinned"], true);
+        assert!(!serde_json::from_value::<Coll>(json!({"id":1,"name":"old"})).unwrap().pinned);
         let _ = std::fs::remove_dir_all(dir);
     }
 

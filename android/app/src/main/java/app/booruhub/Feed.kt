@@ -1,5 +1,9 @@
 package app.booruhub
 
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
@@ -120,12 +124,37 @@ fun FeedScreen(
             jobs.forEach { it.dispose() }
         }
     }
+    val hideable = title == null && hub.autoHide && !hub.picking
+    val limit = with(androidx.compose.ui.platform.LocalDensity.current) { 42.dp.toPx() }
+    val bars = remember(feed, limit, hideable) {
+        object : NestedScrollConnection {
+            var distance = 0f
+            override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset {
+                if (hideable && source == NestedScrollSource.UserInput) {
+                    if (distance * consumed.y < 0) distance = 0f
+                    distance += consumed.y
+                    if (distance < -limit) feed.barsHidden = true
+                    if (distance > limit / 2) feed.barsHidden = false
+                }
+                return Offset.Zero
+            }
+        }
+    }
+    LaunchedEffect(feed, hideable) {
+        if (hideable) androidx.compose.runtime.snapshotFlow { feed.grid.canScrollBackward }.collect {
+            if (!it) feed.barsHidden = false
+        }
+    }
     Box(Modifier.fillMaxSize()) {
         Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.statusBars)) {
-            Header(hub, feed, title, note, onBack)
-            top?.invoke()
-            if (title == null) SortTabs(hub, feed)
-            if (title == null && feed.order.startsWith(BEST) && feed.tags.isBlank() && hasBest(feed.site)) BestScales(hub, feed)
+            AnimatedVisibility(!hideable || !feed.barsHidden) {
+                Column {
+                    Header(hub, feed, title, note, onBack)
+                    top?.invoke()
+                    if (title == null) SortTabs(hub, feed)
+                    if (title == null && feed.order.startsWith(BEST) && feed.tags.isBlank() && hasBest(feed.site)) BestScales(hub, feed)
+                }
+            }
             PullToRefreshBox(
                 isRefreshing = feed.loading && feed.page == 1 && feed.posts.isNotEmpty(),
                 onRefresh = { hub.load(feed, reset = true) },
@@ -139,7 +168,7 @@ fun FeedScreen(
                     contentPadding = PaddingValues(start = 3.dp, end = 3.dp, top = 2.dp, bottom = pillClearance()),
                     horizontalArrangement = Arrangement.spacedBy(3.dp),
                     verticalItemSpacing = 3.dp,
-                    modifier = Modifier.fillMaxSize().pickByDrag(hub, feed),
+                    modifier = Modifier.fillMaxSize().nestedScroll(bars).pickByDrag(hub, feed),
                 ) {
                     // Grey tiles breathing while the first page comes.
                     if (feed.posts.isEmpty() && feed.loading) items(18) { i -> Skeleton(i, hub.squareTiles) }
@@ -584,8 +613,47 @@ fun SignInFirst(hub: Hub) {
                 "Войдите в e621 с API-ключом — и сердечки будут сохраняться на сайте.",
                 style = T.small, textAlign = TextAlign.Center,
             )
-            PrimaryButton("Войти", { hub.tab = Tab.More; hub.page = Page.Settings }, Modifier.fillMaxWidth())
+            PrimaryButton("Войти", hub::openAccounts, Modifier.fillMaxWidth())
         }
     }
 }
 
+
+@Composable
+fun ArtistScreen(hub: Hub, artist: Page.Artist) {
+    val feed = artist.feed
+    val subscription = hub.saved.firstOrNull {
+        it.query == artist.name && it.site == feed.site && it.sites.toSet() == feed.mix.toSet()
+    }
+    val sources = if (feed.site == MIX) feed.mix.joinToString(" · ") { Site.of(it).title } else Site.of(feed.site).title
+    FeedScreen(hub, feed, "Работ пока нет", title = artist.name, note = "Художник", onBack = { hub.page = null }) {
+        Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp), verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            Box(Modifier.size(42.dp).clip(S.pill).background(C.Glow), contentAlignment = Alignment.Center) {
+                Text(artist.name.take(1).uppercase(), style = T.title.copy(color = C.Bg))
+            }
+            Column(Modifier.weight(1f)) {
+                Text("Загружено · ${feed.posts.size}", style = T.body)
+                Text(sources, style = T.tiny, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            }
+            GhostButton(if (subscription?.watch == true) "Отписаться" else "Подписаться", {
+                if (subscription == null) hub.followArtist(artist) else hub.watchSaved(subscription, !subscription.watch)
+            })
+        }
+        Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 14.dp, vertical = 10.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            for (label in listOf("Все", "Популярные", "Видео")) {
+                val tags = if (label == "Видео") "${artist.name} type:webm" else artist.name
+                val order = if (label == "Популярные") "order:score" else ""
+                val selected = feed.tags == tags && feed.order == order
+                Chip(label, selected) {
+                    if (!selected) {
+                        feed.tags = tags
+                        feed.order = order
+                        hub.load(feed, reset = true)
+                    }
+                }
+            }
+        }
+    }
+}

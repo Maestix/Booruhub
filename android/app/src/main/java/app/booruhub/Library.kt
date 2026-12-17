@@ -231,72 +231,181 @@ fun SaveQueryDialog(hub: Hub, query: String, onDone: () -> Unit) {
 
 // --- 1g: collections ----------------------------------------------------------------------
 
+enum class CollectionSort(val title: String) {
+    Recent("По обновлению"), Name("По названию"), Size("По числу постов")
+}
+
+internal fun List<Coll>.visibleCollections(query: String, sort: CollectionSort): List<Coll> {
+    val order = when (sort) {
+        CollectionSort.Recent -> compareByDescending<Coll> { it.updatedAt }
+        CollectionSort.Name -> compareBy { it.name.lowercase() }
+        CollectionSort.Size -> compareByDescending { it.posts.size }
+    }
+    return filter { it.name.contains(query.trim(), ignoreCase = true) }
+        .sortedWith(compareByDescending<Coll> { it.pinned }.then(order).thenByDescending { it.id })
+}
+
+@Composable
+private fun CollectionCover(c: Coll, modifier: Modifier) {
+    val tint = Color(COLL_COLORS[c.color.mod(COLL_COLORS.size)])
+    val images = c.posts.asSequence().mapNotNull { it.thumbUrl }.take(4).toList()
+    Box(modifier.clip(RoundedCornerShape(14.dp)).background(tint.copy(alpha = 0.13f)), contentAlignment = Alignment.Center) {
+        when {
+            images.isEmpty() -> Ico(Icons.Folder, tint, 25.dp)
+            images.size == 1 -> AsyncImage(images.first(), null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+            else -> Row(Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                for (part in images.chunked((images.size + 1) / 2)) {
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        for (url in part) AsyncImage(url, null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxWidth().weight(1f))
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun LibraryLink(title: String, icon: androidx.compose.ui.graphics.vector.ImageVector, tint: Color, modifier: Modifier, open: () -> Unit) {
+    Row(modifier.clip(S.card).background(tint.copy(alpha = 0.13f)).clickable(onClick = open).padding(horizontal = 12.dp, vertical = 16.dp),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Ico(icon, tint, 19.dp)
+        Text(title, style = T.card.copy(fontSize = 13.sp))
+    }
+}
+
+internal fun Coll.lineage(all: List<Coll>): List<Coll> {
+    val path = mutableListOf<Coll>()
+    var next: Coll? = this
+    while (next != null && next !in path) {
+        path.add(next)
+        val parent = next.parent ?: break
+        next = all.firstOrNull { it.id == parent }
+    }
+    return path.asReversed()
+}
+
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun CollectionsScreen(hub: Hub) {
     var adding by remember { mutableStateOf(false) }
     var removing by remember { mutableStateOf<Coll?>(null) }
-    val total = hub.colls.sumOf { it.posts.size }
-
-    Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.statusBars)) {
-        PageHeader("Коллекции", if (total > 0) "$total ${plural(total, "пост", "поста", "постов")}" else "") {
-            RoundButton(Icons.Shield, { hub.page = Page.Blacklist }, size = 34.dp, bg = C.Tint, tint = C.N400)
-            Spacer(Modifier.size(6.dp))
-            RoundButton(Icons.Gear, { hub.page = Page.Settings }, size = 34.dp, bg = C.Tint, tint = C.N400)
+    var renaming by remember { mutableStateOf<Coll?>(null) }
+    var menu by remember { mutableStateOf<Long?>(null) }
+    var sorting by remember { mutableStateOf(false) }
+    var filter by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf("") }
+    var moving by remember { mutableStateOf<Coll?>(null) }
+    var folderId by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf<Long?>(null) }
+    val folder = hub.colls.firstOrNull { it.id == folderId }
+    fun up() {
+        filter = ""
+        folderId = folder?.parent
+    }
+    androidx.activity.compose.BackHandler(folder != null && hub.tab == Tab.Library && hub.page == null && hub.viewer == null && hub.web == null) { up() }
+    val visible = hub.colls.visibleCollections(filter, hub.collectionSort).filter {
+        filter.isNotBlank() || it.parent == folder?.id
+    }
+    val focus = androidx.compose.ui.platform.LocalFocusManager.current
+    val grid = androidx.compose.foundation.lazy.grid.rememberLazyGridState()
+    LaunchedEffect(filter, hub.collectionSort, folderId) { grid.scrollToItem(0) }
+    Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.statusBars).abovePill().imePadding()) {
+        PageHeader(folder?.name ?: "Библиотека", onBack = if (folder == null) null else ({ up() })) {
+            GhostButton("Создать", { adding = true }, icon = Icons.Plus, color = C.Violet300)
         }
         LazyVerticalGrid(
-            GridCells.Fixed(2),
-            Modifier.weight(1f),
-            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = pillClearance()),
-            horizontalArrangement = Arrangement.spacedBy(9.dp),
+            GridCells.Fixed(2), state = grid, modifier = Modifier.weight(1f),
+            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 12.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             item(span = { GridItemSpan(2) }) {
-                Row(
-                    Modifier
-                        .fillMaxWidth()
-                        .clip(S.card)
-                        .background(Brush.linearGradient(listOf(C.Accent.copy(alpha = 0.16f), C.Violet.copy(alpha = 0.14f))))
-                        .border(1.dp, Color(0x12FFFFFF), S.card)
-                        .clickable { hub.page = Page.Favorites }
-                        .padding(horizontal = 14.dp, vertical = 13.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    Box(Modifier.size(44.dp).clip(RoundedCornerShape(14.dp)).background(C.Accent.copy(alpha = 0.2f)), contentAlignment = Alignment.Center) {
-                        Ico(Icons.HeartFilled, C.Accent, size = 20.dp)
+                if (folder != null) {
+                    LibraryLink("Посты · ${folder.posts.size}", Icons.Folder, C.Accent, Modifier.fillMaxWidth()) {
+                        hub.page = Page.Collection(folder.id)
                     }
-                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Text("Избранное", style = T.card.copy(fontSize = 15.sp))
-                        val where = listOfNotNull(
-                            hub.user?.let { "e621" },
-                            hub.logins["danbooru"]?.let { "Danbooru" },
-                            hub.likes.size.takeIf { it > 0 }?.let { "$it ${plural(it, "лайк", "лайка", "лайков")}" },
-                        )
-                        Text(where.joinToString(" · ").ifEmpty { "все сайты" }, style = T.mono.copy(fontSize = 11.sp, color = C.N500))
+                } else Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        LibraryLink("Избранное", Icons.HeartFilled, C.Accent, Modifier.weight(1f)) { hub.page = Page.Favorites }
+                        LibraryLink("Запросы", Icons.Search, C.Violet300, Modifier.weight(1f)) { hub.page = Page.Saved }
                     }
-                    Ico(Icons.Right, C.N600, size = 16.dp)
+                    LibraryLink("История просмотров", Icons.Refresh, C.Sky, Modifier.fillMaxWidth()) { hub.openViewed() }
                 }
             }
-            items(hub.colls, key = { it.id }) { c ->
-                Column(
-                    Modifier.animateItem().combinedClickable(onClick = { hub.page = Page.Collection(c.id) }, onLongClick = { removing = c }),
-                    verticalArrangement = Arrangement.spacedBy(5.dp),
-                ) {
-                    Box(Modifier.fillMaxWidth().aspectRatio(1f).clip(RoundedCornerShape(14.dp)).background(C.Raised)) {
-                        c.posts.firstOrNull()?.thumbUrl?.let {
-                            AsyncImage(it, null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
-                        }
-                        Box(Modifier.align(Alignment.TopStart).padding(7.dp).size(14.dp).clip(RoundedCornerShape(5.dp)).background(Color(COLL_COLORS[c.color % COLL_COLORS.size])))
-                        Box(Modifier.align(Alignment.BottomEnd).padding(7.dp).clip(RoundedCornerShape(6.dp)).background(Color(0xCC0D0B12)).padding(horizontal = 7.dp, vertical = 2.dp)) {
-                            Text(c.posts.size.toString(), style = T.mono.copy(fontSize = 9.5.sp, color = C.N300, fontWeight = FontWeight.SemiBold))
+            item(span = { GridItemSpan(2) }) {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Text("Коллекции · ${visible.size}", style = T.card, modifier = Modifier.weight(1f))
+                        if (hub.colls.size > 1) Box {
+                            Row(Modifier.clip(S.pill).clickable { sorting = true }.padding(vertical = 12.dp, horizontal = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically) {
+                                Text(hub.collectionSort.title, style = T.small.copy(color = C.Violet300))
+                                Ico(Icons.Down, C.Violet300, 16.dp)
+                            }
+                            androidx.compose.material3.DropdownMenu(sorting, { sorting = false }, containerColor = C.Surface) {
+                                for (order in CollectionSort.entries) androidx.compose.material3.DropdownMenuItem(
+                                    text = { Text(order.title, color = if (hub.collectionSort == order) C.Violet300 else C.Text) },
+                                    onClick = { hub.sortCollections(order); sorting = false },
+                                )
+                            }
                         }
                     }
-                    Text(c.name, style = T.body.copy(fontSize = 13.sp, fontWeight = FontWeight.SemiBold), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    Text("обновлено ${ago(c.updatedAt)}", style = T.mono.copy(fontSize = 10.5.sp, color = C.N600))
+                    if (hub.colls.size > 1 || filter.isNotEmpty()) {
+                        Field(filter, { filter = it }, "Найти коллекцию", Modifier.fillMaxWidth(), onIme = { focus.clearFocus() }, leading = Icons.Search)
+                    }
                 }
             }
-            if (hub.user != null) item(span = { GridItemSpan(2) }) {
+            if (visible.isEmpty()) item(span = { GridItemSpan(2) }) {
+                Column(Modifier.fillMaxWidth().card().padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Ico(Icons.Folder, C.Violet300, 36.dp)
+                    Text(if (filter.isBlank() && folder != null) "Нет вложенных коллекций" else if (filter.isBlank()) "Первая коллекция" else "Совпадений нет", style = T.card)
+                    if (filter.isBlank()) {
+                        Text("Нажмите на папку под постом, чтобы собрать работы с разных сайтов в одном месте.",
+                            style = T.small, textAlign = TextAlign.Center)
+                        PrimaryButton("Создать коллекцию", { adding = true })
+                    } else GhostButton("Очистить поиск", { filter = "" })
+                }
+            }
+            items(visible, key = { it.id }) { c ->
+                val children = hub.colls.count { it.parent == c.id }
+                Column(Modifier.animateItem().combinedClickable(onClick = {
+                    if (children == 0) hub.page = Page.Collection(c.id)
+                    else {
+                        folderId = c.id
+                        filter = ""
+                    }
+                }, onLongClick = { menu = c.id })) {
+                    Box {
+                        CollectionCover(c, Modifier.fillMaxWidth().aspectRatio(1.25f))
+                        Text("${c.posts.size}", style = T.mono.copy(color = Color.White, fontSize = 11.sp),
+                            modifier = Modifier.align(Alignment.BottomEnd).padding(7.dp).clip(S.pill).background(Color(0xCC0D0B12)).padding(horizontal = 8.dp, vertical = 3.dp))
+                        if (c.pinned) Text("Закреплено", style = T.tiny.copy(color = C.Violet300),
+                            modifier = Modifier.padding(7.dp).clip(S.pill).background(Color(0xE60D0B12)).padding(horizontal = 8.dp, vertical = 3.dp))
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text(c.name, style = T.card.copy(fontSize = 14.sp), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(if (children > 0) "Вложенных · $children" else ago(c.updatedAt), style = T.tiny.copy(color = C.N400))
+                        }
+                        Box {
+                            Text("⋮", style = T.title.copy(fontSize = 22.sp), textAlign = TextAlign.Center,
+                                modifier = Modifier.clip(S.pill).clickable(onClickLabel = "Действия с коллекцией") { menu = c.id }.padding(horizontal = 14.dp, vertical = 9.dp))
+                            androidx.compose.material3.DropdownMenu(menu == c.id, { menu = null }, containerColor = C.Surface) {
+                                androidx.compose.material3.DropdownMenuItem(text = { Text(if (c.pinned) "Открепить" else "Закрепить", color = C.Text) },
+                                    onClick = { menu = null; hub.pinColl(c) })
+                                androidx.compose.material3.DropdownMenuItem(text = { Text("Создать внутри", color = C.Text) },
+                                    onClick = { menu = null; folderId = c.id; filter = ""; adding = true })
+                                androidx.compose.material3.DropdownMenuItem(text = { Text("Переместить", color = C.Text) },
+                                    onClick = { menu = null; moving = c })
+                                androidx.compose.material3.DropdownMenuItem(text = { Text("Переименовать", color = C.Text) },
+                                    onClick = { menu = null; renaming = c })
+                                androidx.compose.material3.DropdownMenuItem(text = { Text("Удалить", color = C.Bad) },
+                                    onClick = { menu = null; removing = c })
+                            }
+                        }
+                    }
+                }
+            }
+            if (hub.user != null && filter.isBlank()) item(span = { GridItemSpan(2) }) {
                 LaunchedEffect(hub.user) { if (!hub.setsLoaded) hub.loadSets() }
                 if (hub.sets.isNotEmpty()) Column(Modifier.padding(top = 6.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
                     Kicker("СЕТЫ E621")
@@ -316,28 +425,37 @@ fun CollectionsScreen(hub: Hub) {
                     }
                 }
             }
-            item {
-                Box(
-                    Modifier
-                        .fillMaxWidth()
-                        .aspectRatio(1f)
-                        .dashed(C.Violet.copy(alpha = 0.4f), 14f)
-                        .clip(RoundedCornerShape(14.dp))
-                        .clickable { adding = true },
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Ico(Icons.Plus, C.Violet300, size = 22.dp)
-                        Text("Новая", style = T.body.copy(fontSize = 12.sp, color = C.Violet300, fontWeight = FontWeight.SemiBold))
-                    }
-                }
-            }
         }
     }
 
-    if (adding) NewCollectionDialog(hub, emptyList()) { adding = false }
+    moving?.let { c ->
+        androidx.compose.ui.window.Dialog(onDismissRequest = { moving = null }) {
+            Column(Modifier.fillMaxWidth().card().verticalScroll(rememberScrollState()).padding(16.dp)) {
+                Text("Переместить в", style = T.card)
+                val targets = hub.colls.filter { c !in it.lineage(hub.colls) && it.id != c.parent }
+                if (targets.isEmpty() && c.parent == null) Text("Сначала создайте вторую коллекцию.", style = T.small)
+                if (c.parent != null) Text("Библиотека", style = T.body.copy(color = C.Accent),
+                    modifier = Modifier.fillMaxWidth().clickable { hub.moveColl(c, null); moving = null }.padding(vertical = 14.dp))
+                for (target in targets) {
+                    Text(target.lineage(hub.colls).joinToString(" / ") { it.name }, style = T.body,
+                        modifier = Modifier.fillMaxWidth().clickable { hub.moveColl(c, target.id); moving = null }.padding(vertical = 14.dp))
+                }
+                GhostButton("Отмена", { moving = null })
+            }
+        }
+    }
+    renaming?.let { c ->
+        TextDialog("Переименовать", listOf("Название" to c.name), "Сохранить", { renaming = null }) { (name) ->
+            if (name.isNotBlank()) {
+                hub.renameColl(c, name)
+                filter = ""
+                renaming = null
+            }
+        }
+    }
+    if (adding) NewCollectionDialog(hub, emptyList(), parent = folder?.id, onCreated = { filter = "" }) { adding = false }
     removing?.let { c ->
-        ConfirmDialog("Удалить коллекцию?", "«${c.name}» и её ${c.posts.size} ${plural(c.posts.size, "пост", "поста", "постов")} пропадут из приложения. На e621 ничего не изменится.", "Удалить", { removing = null }) {
+        ConfirmDialog("Удалить коллекцию?", "«${c.name}» и её ${c.posts.size} ${plural(c.posts.size, "пост", "поста", "постов")} пропадут из приложения. Вложенные коллекции останутся на уровень выше.", "Удалить", { removing = null }) {
             hub.removeColl(c); removing = null
         }
     }
@@ -351,6 +469,8 @@ fun CollectionPicker(hub: Hub, p: Post) = CollectionPicker(hub, listOf(p))
 @Composable
 fun CollectionPicker(hub: Hub, posts: List<Post>) {
     var adding by remember { mutableStateOf(false) }
+    var query by remember { mutableStateOf("") }
+    val collections = hub.colls.visibleCollections(query, CollectionSort.Recent)
     val one = posts.singleOrNull()
     val e621 = posts.filter { it.site == "e621" }
     LaunchedEffect(Unit) { if (hub.user != null && e621.isNotEmpty()) hub.loadSets() }
@@ -365,12 +485,21 @@ fun CollectionPicker(hub: Hub, posts: List<Post>) {
     ) {
         Text("В коллекцию", style = T.card.copy(fontSize = 18.sp))
         Text(
-            if (one != null) "Пост #${one.id} сохраняется в приложении целиком — коллекция откроется и без поиска."
-            else "${posts.size} ${plural(posts.size, "пост", "поста", "постов")} сохранятся в приложении целиком.",
+            if (one != null) "Выберите одну или несколько коллекций для поста #${one.id}."
+            else "Выбрано ${posts.size} ${plural(posts.size, "пост", "поста", "постов")}. Галочка означает, что добавлены все.",
             style = T.small.copy(fontSize = 12.5.sp),
         )
         Spacer(Modifier.height(4.dp))
-        for (c in hub.colls) {
+        if (hub.colls.size > 1 || query.isNotEmpty()) {
+            val focus = androidx.compose.ui.platform.LocalFocusManager.current
+            Field(query, { query = it }, "Найти коллекцию", Modifier.fillMaxWidth(), onIme = { focus.clearFocus() }, leading = Icons.Search)
+            if (collections.isEmpty()) Text("Коллекций с таким названием нет", style = T.small)
+        }
+        if (query.isBlank() && hub.colls.isNotEmpty()) {
+            Text("Удерживайте папку под постом, чтобы добавить его в последнюю использованную коллекцию.",
+                style = T.tiny.copy(color = C.N400))
+        }
+        for (c in collections) {
             val inside = posts.all { p -> c.posts.any { it.key == p.key } }
             Row(
                 Modifier
@@ -382,8 +511,11 @@ fun CollectionPicker(hub: Hub, posts: List<Post>) {
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                Box(Modifier.size(14.dp).clip(RoundedCornerShape(5.dp)).background(Color(COLL_COLORS[c.color % COLL_COLORS.size])))
-                Text(c.name, style = T.body.copy(fontSize = 14.sp), modifier = Modifier.weight(1f))
+                CollectionCover(c, Modifier.size(40.dp))
+                Column(Modifier.weight(1f)) {
+                    Text(c.lineage(hub.colls).joinToString(" / ") { it.name }, style = T.body.copy(fontSize = 14.sp), maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    if (c.pinned) Text("Закреплено", style = T.tiny.copy(color = C.Violet300))
+                }
                 Text("${c.posts.size}", style = T.mono.copy(fontSize = 11.sp, color = C.N500))
                 if (inside) Ico(Icons.Check, C.Violet300, size = 18.dp)
             }
@@ -399,7 +531,7 @@ fun CollectionPicker(hub: Hub, posts: List<Post>) {
         ) { Text("+ Новая коллекция", style = T.body.copy(fontSize = 13.5.sp, color = C.Violet300, fontWeight = FontWeight.SemiBold)) }
 
         // e621's sets live on the site, under the account.
-        if (hub.user != null && e621.isNotEmpty()) {
+        if (hub.user != null && e621.isNotEmpty() && query.isBlank()) {
             Spacer(Modifier.height(6.dp))
             Kicker("СЕТЫ E621")
             if (hub.setsLoaded && hub.sets.isEmpty()) Text("Сетов нет — их создают на сайте.", style = T.small.copy(color = C.N500))
@@ -422,13 +554,15 @@ fun CollectionPicker(hub: Hub, posts: List<Post>) {
             }
         }
     }
-    if (adding) NewCollectionDialog(hub, posts) { adding = false }
+    if (adding) NewCollectionDialog(hub, posts, onCreated = { query = "" }) { adding = false }
 }
 
 @Composable
-private fun NewCollectionDialog(hub: Hub, posts: List<Post>, onDone: () -> Unit) {
+private fun NewCollectionDialog(hub: Hub, posts: List<Post>, parent: Long? = null, onCreated: () -> Unit, onDone: () -> Unit) {
     TextDialog("Новая коллекция", listOf("Название" to ""), "Создать", onDone) { (name) ->
-        if (name.isNotBlank()) hub.addColl(name, posts.firstOrNull(), posts.drop(1))
+        if (name.isBlank()) return@TextDialog
+        hub.addColl(name, posts.firstOrNull(), posts.drop(1), parent)
+        onCreated()
         onDone()
     }
 }
@@ -556,7 +690,7 @@ fun FavoritesScreen(hub: Hub) {
                     contentAlignment = Alignment.Center,
                 ) { Ico(Icons.HeartFilled, C.Accent, size = 26.dp) }
                 Text(empty, style = T.small, textAlign = TextAlign.Center)
-                PrimaryButton("Войти", { hub.tab = Tab.More; hub.page = Page.Settings }, Modifier.fillMaxWidth())
+                PrimaryButton("Войти", { hub.openAccounts() }, Modifier.fillMaxWidth())
             }
         }
     }
