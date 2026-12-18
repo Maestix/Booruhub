@@ -510,8 +510,8 @@ private fun InfoPanel(
                     if (p.source.favs) Stat("♡ ${hub.favoriteCount(p)}")
                     if (p.size > 0) Stat(size(p.size))
                     Spacer(Modifier.weight(1f))
-                    // Comments open in a sheet of their own.
-                    Row(
+                    // Konachan comments are available on the post's website.
+                    if (p.source != Site.Konachan) Row(
                         Modifier
                             .clip(RoundedCornerShape(8.dp))
                             .background(C.Violet.copy(alpha = 0.16f))

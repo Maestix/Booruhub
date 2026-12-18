@@ -95,11 +95,11 @@ class Dl(val postId: Long, val file: String, val url: String, val thumb: String?
     var transfer: Job? = null
     @Volatile var call: okhttp3.Call? = null
     val lock = Mutex()
-    val direct get() = site == "danbooru"
+    val direct get() = site == "danbooru" || site == "konachan"
 }
 
 /**
- * Danbooru uses the viewer's HTTP client. Other sites use the Rust queue.
+ * Danbooru and Konachan use the viewer's HTTP client. Other sites use the Rust queue.
  * Both write resumable cache files and hand finished downloads to
  * MediaStore under Pictures/BooruHub (videos under Movies/BooruHub) — no
  * permission needed on Android 10 and later.
@@ -169,7 +169,7 @@ object Downloads {
             return true
         }
         items.removeAll { it.postId == p.uid }
-        val d = Dl(p.uid, "${p.site}_${p.id}.${p.ext}", url, p.previewUrl, p.isVideo, p.site, if (p.site == "danbooru" && !p.isVideo) p.size else 0)
+        val d = Dl(p.uid, "${p.site}_${p.id}.${p.ext}", url, p.previewUrl, p.isVideo, p.site, if (p.source == Site.Konachan || p.source == Site.Danbooru && !p.isVideo) p.size else 0)
         items.add(0, d)
         if (paused) d.state = DlState.Paused else start(d)
         return true
@@ -189,7 +189,7 @@ object Downloads {
                     throw e
                 } catch (e: Exception) {
                     ensureActive()
-                    d.error = "Danbooru · " + when (e) {
+                    d.error = "${Site.of(d.site).title} · " + when (e) {
                         is java.net.UnknownHostException -> "не найден сервер файлов"
                         is java.net.SocketTimeoutException -> "истекло время ожидания файла"
                         is java.net.ConnectException -> "нет соединения с сервером файлов"
@@ -215,7 +215,7 @@ object Downloads {
         poll()
     }
 
-    // Use the viewer's proxy, DNS and cookie handling for Danbooru originals.
+    // Use the viewer's proxy, DNS and cookie handling for originals.
     private suspend fun receive(d: Dl) {
         val file = part(d)
         file.parentFile?.mkdirs()

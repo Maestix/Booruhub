@@ -340,7 +340,12 @@ private fun SortTabs(hub: Hub, feed: Feed) {
         horizontalArrangement = Arrangement.spacedBy(2.dp),
     ) {
         // The site's own best-of page, where it has one and nothing is typed.
-        val tabs = if (hasBest(feed.site) && feed.tags.isBlank()) ORDERS + ((BEST + "day") to "Лучшее") else ORDERS
+        val tabs = when {
+            feed.site == Site.Konachan.code -> ORDERS.filterNot { it.first == "order:comment_bumped" }
+                .map { if (it.first == "order:hot") it.first to "По оценке" else it }
+            hasBest(feed.site) && feed.tags.isBlank() -> ORDERS + ((BEST + "day") to "Лучшее")
+            else -> ORDERS
+        }
         for ((key, label) in tabs) {
             val on = feed.order == key || (key.startsWith(BEST) && feed.order.startsWith(BEST))
             val color by animateColorAsState(if (on) C.Violet300 else C.N500, tween(200), label = "tab")
@@ -642,7 +647,8 @@ fun ArtistScreen(hub: Hub, artist: Page.Artist) {
         }
         Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 14.dp, vertical = 10.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            for (label in listOf("Все", "Популярные", "Видео")) {
+            val filters = if (feed.site == Site.Konachan.code) listOf("Все", "Популярные") else listOf("Все", "Популярные", "Видео")
+            for (label in filters) {
                 val tags = if (label == "Видео") "${artist.name} type:webm" else artist.name
                 val order = if (label == "Популярные") "order:score" else ""
                 val selected = feed.tags == tags && feed.order == order

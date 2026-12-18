@@ -85,9 +85,14 @@ impl Boorus {
                     .filter_map(|o| note(num(o, "x"), num(o, "y"), num(o, "width"), num(o, "height"), &text(o, "body")))
                     .collect())
             }
-            Site::Gelbooru | Site::Rule34 => {
-                let q = [("page", "dapi".to_owned()), ("s", "note".into()), ("q", "index".into()), ("post_id", post.to_string())];
-                let body = self.run(site, self.get(site, "/index.php", &q)).await?;
+            Site::Konachan | Site::Gelbooru | Site::Rule34 => {
+                let id = post.to_string();
+                let body = if site == Site::Konachan {
+                    self.run(site, self.get(site, "/note.xml", &[("post_id", id)])).await?
+                } else {
+                    let q = [("page", "dapi".to_owned()), ("s", "note".into()), ("q", "index".into()), ("post_id", id)];
+                    self.run(site, self.get(site, "/index.php", &q)).await?
+                };
                 let n = |a: &HashMap<String, String>, k: &str| a.get(k).and_then(|v| v.trim().parse::<f64>().ok()).map(|v| v as i64);
                 Ok(xml_items(&body, "note")
                     .iter()

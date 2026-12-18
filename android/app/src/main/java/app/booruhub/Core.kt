@@ -25,7 +25,7 @@ object Core {
     private external fun cancel(rid: Long)
 
     /** Where the core asks each site but e621, for the cookies that go with it. */
-    private val API_HOSTS = listOf("danbooru" to "https://danbooru.donmai.us", "gelbooru" to "https://gelbooru.com", "rule34" to "https://api.rule34.xxx")
+    private val API_HOSTS = listOf("danbooru" to "https://danbooru.donmai.us", "gelbooru" to "https://gelbooru.com", "rule34" to "https://api.rule34.xxx", "konachan" to "https://konachan.net")
 
     private val rids = AtomicLong()
     private val io = CoroutineScope(Dispatchers.IO + SupervisorJob())

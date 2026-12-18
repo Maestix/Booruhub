@@ -89,7 +89,7 @@ private fun SettingsIndex(hub: Hub, cache: Long, query: String, onQuery: (String
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                     Text(item.title, style = T.card)
                     Text(when (item) {
-                        SettingsSection.Accounts -> "Подключено ${hub.logins.size + (if (hub.user != null) 1 else 0)} из ${Site.entries.size} · API и Cloudflare"
+                        SettingsSection.Accounts -> "Подключено ${hub.logins.size + (if (hub.user != null) 1 else 0)} из ${Site.entries.count { it != Site.Konachan }} · API и Cloudflare"
                         SettingsSection.Media -> item.hint + if (cache >= 0) " · ${bytes(cache)}" else ""
                         SettingsSection.About -> "BooruHub ${BuildConfig.VERSION_NAME}"
                         else -> item.hint

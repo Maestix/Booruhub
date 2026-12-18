@@ -5,6 +5,8 @@ import android.net.Uri
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -76,10 +78,15 @@ enum class Site(
         "User ID",
         "Rule34 отвечает приложениям только с ключом. Он на сайте: My Account → Options → API Access Credentials. Строку «&api_key=…&user_id=…» можно вставить целиком в любое поле.",
         "https://rule34.xxx/index.php?page=account&s=options",
+    ),
+    Konachan(
+        "konachan", "Konachan", "KN", Color(0xFFF0C08E), "https://konachan.net", keyed = false, favs = false,
+        "", "", "",
     );
 
     fun postUrl(id: Long) = when (this) {
         E621, Danbooru -> "$base/posts/$id"
+        Konachan -> "$base/post/show/$id"
         else -> "$base/index.php?page=post&s=view&id=$id"
     }
 
@@ -146,7 +153,7 @@ fun SourcesSheet(hub: Hub, onClose: () -> Unit) {
         shape = S.sheet,
     ) {
         Column(
-            Modifier.fillMaxWidth().navigationBarsPadding().padding(start = 16.dp, end = 16.dp, bottom = 16.dp),
+            Modifier.fillMaxWidth().navigationBarsPadding().verticalScroll(rememberScrollState()).padding(start = 16.dp, end = 16.dp, bottom = 16.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             Text("Источники", style = T.card.copy(fontSize = 18.sp), modifier = Modifier.padding(start = 4.dp))

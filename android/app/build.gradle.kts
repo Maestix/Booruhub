@@ -24,8 +24,8 @@ android {
         // arm64 for phones, x86_64 for the emulator.
         ndk { abiFilters += abis }
         targetSdk = 37
-        versionCode = 28
-        versionName = "0.5.15"
+        versionCode = 29
+        versionName = "0.5.16"
     }
 
     // Release builds are signed with the key named in android/keystore.properties

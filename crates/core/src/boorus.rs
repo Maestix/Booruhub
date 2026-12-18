@@ -75,6 +75,8 @@ pub fn name_for_host(host: &str) -> &str {
         "Gelbooru"
     } else if on("rule34.xxx") {
         "Rule34"
+    } else if on("konachan.net") {
+        "Konachan"
     } else {
         host
     }
@@ -86,6 +88,7 @@ pub enum Site {
     Danbooru,
     Gelbooru,
     Rule34,
+    Konachan,
 }
 
 impl Site {
@@ -95,6 +98,7 @@ impl Site {
             "danbooru" => Site::Danbooru,
             "gelbooru" => Site::Gelbooru,
             "rule34" => Site::Rule34,
+            "konachan" => Site::Konachan,
             _ => return None,
         })
     }
@@ -105,6 +109,7 @@ impl Site {
             Site::Danbooru => "danbooru",
             Site::Gelbooru => "gelbooru",
             Site::Rule34 => "rule34",
+            Site::Konachan => "konachan",
         }
     }
 
@@ -114,6 +119,7 @@ impl Site {
             Site::Danbooru => "Danbooru",
             Site::Gelbooru => "Gelbooru",
             Site::Rule34 => "Rule34",
+            Site::Konachan => "Konachan",
         }
     }
 
@@ -123,6 +129,7 @@ impl Site {
             Site::Danbooru => "https://danbooru.donmai.us",
             Site::Gelbooru => "https://gelbooru.com",
             Site::Rule34 => "https://api.rule34.xxx",
+            Site::Konachan => "https://konachan.net",
         }
     }
 
@@ -133,6 +140,7 @@ impl Site {
             Site::Danbooru => "donmai.us",
             Site::Gelbooru => "gelbooru.com",
             Site::Rule34 => "rule34.xxx",
+            Site::Konachan => "konachan.net",
         }
     }
 
@@ -361,6 +369,12 @@ impl Boorus {
                 // the page shows without waiting for a second request.
                 Ok(listed(site, &body, "posts")?.iter().filter_map(danbooru_post).collect())
             }
+            Site::Konachan => {
+                let query =
+                    [("page", page.to_string()), ("tags", q), ("limit", limit.min(100).to_string()), ("api_version", "2".into()), ("include_tags", "1".into())];
+                let body = self.run(site, self.get(site, "/post.json", &query)).await?;
+                konachan_posts(&body)
+            }
             Site::Gelbooru | Site::Rule34 => {
                 let query = [
                     ("page", "dapi".to_owned()),
@@ -505,6 +519,7 @@ impl Boorus {
     pub async fn comments(&self, site: Site, post: u64) -> Result<Vec<Comment>> {
         let mut out: Vec<Comment> = match site {
             Site::E621 => return self.e621.comments(post).await,
+            Site::Konachan => return Err(Error::Api("Комментарии доступны на сайте Konachan".into())),
             Site::Danbooru => {
                 let query = [
                     ("group_by", "comment".to_owned()),
@@ -563,6 +578,13 @@ impl Boorus {
     pub async fn autocomplete(&self, site: Site, prefix: &str) -> Result<Vec<TagHint>> {
         match site {
             Site::E621 => self.e621.autocomplete(prefix).await,
+            Site::Konachan => {
+                let query = [("name", format!("{prefix}*")), ("order", "count".into()), ("limit", "10".into())];
+                let body = self.run(site, self.get(site, "/tag.json", &query)).await?;
+                Ok(hints(&body, |o| {
+                    Some(TagHint { name: text(o, "name"), count: num(o, "count").unwrap_or(0), category: danbooru_cat(num(o, "type").unwrap_or(0)) })
+                }))
+            }
             Site::Danbooru => {
                 let query = [("search[query]", prefix.to_owned()), ("search[type]", "tag_query".into()), ("limit", "10".into())];
                 let body = self.run(site, self.get(site, "/autocomplete.json", &query)).await?;
@@ -596,6 +618,7 @@ impl Boorus {
         let mut out = HashMap::new();
         match site {
             Site::E621 => return self.e621.categories(names).await,
+            Site::Konachan => {}
             Site::Danbooru => {
                 for chunk in names.chunks(100) {
                     let query = [("search[name_comma]", chunk.join(",")), ("limit", "1000".into()), ("only", "name,category".into())];
@@ -665,6 +688,7 @@ impl Boorus {
         let pair = Some((user.trim().to_owned(), key.trim().to_owned()));
         match site {
             Site::E621 => self.e621.check(user, key).await,
+            Site::Konachan => Err(Error::Api("Для Konachan вход не нужен".into())),
             Site::Danbooru => {
                 let body = self.run(site, self.request(site, Method::GET, &format!("{}/profile.json", site.api()), pair)).await?;
                 // A wrong key answers 401; an anonymous profile has no id.
@@ -736,8 +760,9 @@ pub(crate) fn translate(site: Site, tags: &str, exclude: &[String], logged_in: b
         } else if let Some(kind) = lower.strip_prefix("type:") {
             (if neg { &mut skip } else { &mut want }).insert(kind.to_owned());
         } else if let Some(when) = lower.strip_prefix("date:") {
-            // Only Danbooru can say "this week".
-            if site == Site::Danbooru {
+            if site == Site::Konachan && !matches!(when, "day" | "week" | "month" | "year") {
+                out.push(t.to_owned());
+            } else if site == Site::Danbooru {
                 let age = match when {
                     "day" => "1d",
                     "week" => "1w",
@@ -748,7 +773,7 @@ pub(crate) fn translate(site: Site, tags: &str, exclude: &[String], logged_in: b
                 out.push(format!("{sign}age:<{age}"));
             }
         } else if lower.starts_with("ratio:") {
-            if site == Site::Danbooru {
+            if matches!(site, Site::Danbooru | Site::Konachan) {
                 out.push(t.to_owned());
             }
         } else {
@@ -772,6 +797,10 @@ pub(crate) fn translate(site: Site, tags: &str, exclude: &[String], logged_in: b
                 kinds.extend(["webm", "mp4", "zip"]);
             }
             out.push(format!("{sign}filetype:{}", kinds.into_iter().collect::<Vec<_>>().join(",")));
+        } else if site == Site::Konachan {
+            for kind in set {
+                out.push(format!("{sign}filetype:{kind}"));
+            }
         } else {
             let mut tags = BTreeSet::new();
             for kind in set {
@@ -846,6 +875,11 @@ fn sort(site: Site, o: &str) -> Option<String> {
             "random" => "random:200".into(),
             other => format!("order:{other}"),
         }),
+        Site::Konachan => match o {
+            "hot" => Some("order:score".into()),
+            "comment_bumped" => None,
+            other => Some(format!("order:{other}")),
+        },
         Site::Gelbooru | Site::Rule34 => match o {
             "hot" | "score" => Some("sort:score".into()),
             "random" => Some("sort:random".into()),
@@ -995,6 +1029,38 @@ fn danbooru_post(o: &Value) -> Option<Post> {
         notes: opt(o, "last_noted_at").is_some(),
         ..Post::default()
     })
+}
+
+fn konachan_posts(body: &str) -> Result<Vec<Post>> {
+    let reply: Value = serde_json::from_str(body).map_err(|_| garbled("Konachan"))?;
+    let posts = reply.as_array().or_else(|| reply["posts"].as_array()).ok_or_else(|| garbled("Konachan"))?;
+    let types = reply.get("tags");
+    Ok(posts
+        .iter()
+        .filter_map(|o| {
+            let mut p = gel_post(Site::Konachan, o)?;
+            if p.id == 0 || !matches!(text(o, "rating").as_str(), "s" | "q" | "e") {
+                return None;
+            }
+            p.size = whole(o, "file_size");
+            p.notes = whole::<u64>(o, "last_noted_at") > 0;
+            let tags = p.tags.remove(FLAT).unwrap_or_default();
+            for tag in tags.as_array().into_iter().flatten() {
+                let kind = tag.as_str().and_then(|t| types.and_then(|v| v.get(t))).and_then(Value::as_str);
+                let category = match kind {
+                    Some("artist") => "artist",
+                    Some("character") => "character",
+                    Some("copyright") => "copyright",
+                    Some("meta" | "metadata") => "meta",
+                    _ => "general",
+                };
+                if let Value::Array(group) = p.tags.entry(category).or_insert_with(|| Value::Array(Vec::new())) {
+                    group.push(tag.clone());
+                }
+            }
+            Some(p)
+        })
+        .collect())
 }
 
 fn gel_post(site: Site, o: &Value) -> Option<Post> {
@@ -1193,6 +1259,25 @@ fn xml_items(body: &str, tag: &str) -> Vec<HashMap<String, String>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn konachan_uses_image_metadata_and_tag_categories() {
+        let json = r#"{"posts":[{"id":42,"tags":"landscape painter original","file_url":"https://konachan.net/image/test.png","sample_url":"https://konachan.net/sample/test.jpg","width":3840,"height":2160,"file_size":5000,"rating":"s"},{"id":43,"rating":"unknown"}],"tags":{"painter":"artist","original":"copyright"}}"#;
+        let page = konachan_posts(json).unwrap();
+        assert_eq!(page.len(), 1);
+        let post = &page[0];
+        assert_eq!(post.site, "konachan");
+        assert_eq!(post.ext, "png");
+        assert_eq!(post.size, 5000);
+        assert_eq!(post.tags["artist"][0], "painter");
+        assert_eq!(post.tags["copyright"][0], "original");
+        assert_eq!(post.tags["general"][0], "landscape");
+        assert_eq!(
+            translate(Site::Konachan, "painter ratio:16:9 rating:s order:hot", &["spoiler".into()], false),
+            "painter ratio:16:9 rating:safe -spoiler order:score"
+        );
+        assert!(konachan_posts(r#"{"success":false}"#).is_err());
+    }
 
     #[test]
     fn danbooru_favorites_send_api_auth_without_browser_login() {

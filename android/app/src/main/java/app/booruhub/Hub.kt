@@ -319,7 +319,8 @@ class Hub(app: Application) : AndroidViewModel(app) {
         s == Site.E621 -> user?.let { "вход: $it" } ?: "без входа"
         logins[s.code] != null -> "вход: ${logins[s.code]!!.first}"
         s.keyed -> "нужен API-ключ — в настройках"
-        else -> "без входа · два тега в поиске"
+        s == Site.Danbooru -> "без входа · два тега в поиске"
+        else -> "без входа · аниме-обои"
     }
 
     fun needKey(s: Site) {
@@ -1477,6 +1478,7 @@ class Hub(app: Application) : AndroidViewModel(app) {
             Site.E621 -> E621.BASE + "/posts"
             // The homepage may be public while the posts API is challenged.
             Site.Danbooru -> s.base + "/posts.json?limit=1&only=id"
+            Site.Konachan -> s.base + "/post.json?limit=1&tags=rating%3Asafe"
             else -> s.base + "/"
         }
         web = Web(url, WebPurpose.Cloudflare, s.code)
