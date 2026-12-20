@@ -184,7 +184,7 @@ fun ViewerScreen(hub: Hub, feed: Feed, start: Int) {
         chrome = false
     }
 
-    BackHandler { hub.closeViewer() }
+    BackHandler { hub.closeViewer(feed, pager.currentPage) }
     LaunchedEffect(pager.currentPage) {
         hub.viewerPage = pager.currentPage
         if (pager.currentPage >= feed.posts.size - 6) hub.loadMore(feed)
@@ -243,7 +243,7 @@ fun ViewerScreen(hub: Hub, feed: Feed, start: Int) {
             val threshold = 100.dp.toPx()
             detectVerticalDragGestures(
                 onDragStart = { distance = 0f },
-                onDragEnd = { if (distance > threshold) hub.closeViewer() },
+                onDragEnd = { if (distance > threshold) hub.closeViewer(feed, pager.currentPage) },
             ) { _, dy -> distance += dy }
         }, beyondViewportPageCount = 1, key = { feed.posts.getOrNull(it)?.key ?: it }) { page ->
             val p = feed.posts.getOrNull(page) ?: return@HorizontalPager
@@ -305,7 +305,7 @@ fun ViewerScreen(hub: Hub, feed: Feed, start: Int) {
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                RoundButton(Icons.Back, { hub.closeViewer() }, size = 36.dp, bg = Color(0x8C0D0B12))
+                RoundButton(Icons.Back, { hub.closeViewer(feed, pager.currentPage) }, size = 36.dp, bg = Color(0x8C0D0B12))
                 Column(Modifier.weight(1f)) {
                     Text("пост ${index + 1} / ${feed.posts.size}${if (feed.end) "" else "+"} · ${p.source.title}", style = T.body.copy(fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold))
                     Text("#${p.id} · ${p.width}×${p.height}", style = T.mono.copy(fontSize = 10.5.sp, color = C.N500))

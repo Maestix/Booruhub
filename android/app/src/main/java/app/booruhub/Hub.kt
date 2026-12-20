@@ -1437,14 +1437,30 @@ class Hub(app: Application) : AndroidViewModel(app) {
     }
 
     /** Back in the viewer: to the viewer under it, or out to the feed. */
-    fun closeViewer() {
-        val o = under.removeLastOrNull()
-        reopenComments = o?.comments == true
-        viewer = o?.let { it.feed to it.page.coerceIn(0, (it.feed.posts.size - 1).coerceAtLeast(0)) }?.takeIf { it.first.posts.isNotEmpty() }
-        if (viewer == null) {
-            under.clear()
-            for (list in listOf(favs, danFavs)) list.posts.removeAll { !faved(it) && !hearts(it.source).busy(it.id) }
+    fun closeViewer(feed: Feed, index: Int) {
+        if (viewer?.first !== feed) return
+        val previous = under.removeLastOrNull()
+        if (previous != null && previous.feed.posts.isNotEmpty()) {
+            reopenComments = previous.comments
+            viewer = previous.feed to previous.page.coerceIn(previous.feed.posts.indices)
+            return
         }
+
+        val postKey = feed.posts.getOrNull(index)?.key
+        reopenComments = false
+        under.clear()
+        for (list in listOf(favs, danFavs)) list.posts.removeAll { !faved(it) && !hearts(it.source).busy(it.id) }
+
+        if (feed.posts.isNotEmpty()) {
+            val currentIndex = feed.posts.indexOfFirst { it.key == postKey }
+            val target = if (currentIndex >= 0) currentIndex else index.coerceIn(feed.posts.indices)
+            val layout = feed.grid.layoutInfo
+            val tile = layout.visibleItemsInfo.firstOrNull { it.key == feed.posts[target].key }
+            val visible = tile != null && tile.offset.y < layout.viewportEndOffset &&
+                tile.offset.y + tile.size.height > layout.viewportStartOffset
+            if (!visible) feed.grid.requestScrollToItem(target)
+        }
+        viewer = null
     }
 
     fun setRating(r: String, on: Boolean) = chooseRatings(if (on) ratings + r else ratings - r)
