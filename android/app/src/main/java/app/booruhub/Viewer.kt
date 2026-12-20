@@ -566,7 +566,7 @@ private fun InfoPanel(
             }
         }
 
-        val dl = Downloads.items.firstOrNull { it.postId == p.uid }
+        val dl = Downloads.items.firstOrNull { it.pool == null && it.postId == p.uid }
         val action = when (dl?.state) {
             null -> "Скачать"
             DlState.Queued -> "В очереди"

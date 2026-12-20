@@ -78,10 +78,31 @@ internal fun downloadSize(code: Int, range: String?, offset: Long, length: Long,
     return if (total > 0) total else expected
 }
 
+internal fun poolFolder(title: String): String =
+    title.map { if (it.isISOControl() || it in """/\:*?"<>|""") '_' else it }
+        .joinToString("")
+        .trim()
+        .trimStart('.')
+        .take(64)
+        .trimEnd { it == '.' || it.isWhitespace() || it.isHighSurrogate() }
+        .ifBlank { "Пул" }
+
 enum class DlState { Queued, Running, Paused, Done, Failed }
 
 /** One file in the queue; its numbers are state, so the screen follows them. */
-class Dl(val postId: Long, val file: String, val url: String, val thumb: String?, val isVideo: Boolean, val site: String = "e621", val expected: Long = 0) {
+class Dl(
+    val postId: Long,
+    val file: String,
+    val url: String,
+    val thumb: String?,
+    val isVideo: Boolean,
+    val site: String = "e621",
+    val expected: Long = 0,
+    val pool: String? = null,
+    val folder: String? = null,
+) {
+    val key get() = if (pool == null) "$postId" else "$pool/$postId"
+    val tempName = if (pool == null) file else java.util.UUID.randomUUID().toString()
     var state by mutableStateOf(DlState.Queued)
     var done by mutableLongStateOf(0L)
     var total by mutableLongStateOf(0L)
@@ -95,11 +116,11 @@ class Dl(val postId: Long, val file: String, val url: String, val thumb: String?
     var transfer: Job? = null
     @Volatile var call: okhttp3.Call? = null
     val lock = Mutex()
-    val direct get() = site == "danbooru" || site == "konachan"
+    val direct get() = pool != null || site == "danbooru" || site == "konachan"
 }
 
 /**
- * Danbooru and Konachan use the viewer's HTTP client. Other sites use the Rust queue.
+ * Pool exports, Danbooru and Konachan use the viewer's HTTP client. Other downloads use the Rust queue.
  * Both write resumable cache files and hand finished downloads to
  * MediaStore under Pictures/BooruHub (videos under Movies/BooruHub) — no
  * permission needed on Android 10 and later.
@@ -121,7 +142,7 @@ object Downloads {
     private lateinit var app: Context
 
     /** Where a file grows while it downloads, so a pause can resume it. */
-    private fun part(d: Dl) = File(app.cacheDir, "dl/${d.file}.part")
+    private fun part(d: Dl) = File(app.cacheDir, "dl/${d.tempName}.part")
 
     /** One thread for the queue's calls: a pause and a start tapped in a row reach the core in that order. */
     @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
@@ -143,7 +164,7 @@ object Downloads {
             val a = JSONArray(prefs.getString("done", "[]"))
             for (i in 0 until a.length()) {
                 val o = a.getJSONObject(i)
-                items.add(Dl(o.getLong("id"), o.getString("file"), o.optString("url"), o.optString("thumb").ifBlank { null }, o.optBoolean("video"), o.optString("site", "e621").ifBlank { "e621" }).apply {
+                items.add(Dl(o.getLong("id"), o.getString("file"), o.optString("url"), o.optString("thumb").ifBlank { null }, o.optBoolean("video"), o.optString("site", "e621").ifBlank { "e621" }, pool = o.str("pool"), folder = o.str("folder")).apply {
                     state = DlState.Done; total = o.optLong("size"); done = total
                     uri = o.optString("uri").ifBlank { null }; finishedAt = o.optLong("at")
                 })
@@ -155,6 +176,7 @@ object Downloads {
         val a = JSONArray(items.filter { it.state == DlState.Done }.take(500).map {
             JSONObject().put("id", it.postId).put("file", it.file).put("url", it.url).put("thumb", it.thumb ?: "")
                 .put("video", it.isVideo).put("site", it.site).put("size", it.total).put("uri", it.uri ?: "").put("at", it.finishedAt)
+                .putOpt("pool", it.pool).putOpt("folder", it.folder)
         })
         app.getSharedPreferences("downloads", Context.MODE_PRIVATE).edit().putString("done", a.toString()).apply()
     }
@@ -163,16 +185,45 @@ object Downloads {
     fun add(p: Post): Boolean {
         val url = p.fileUrl ?: return false
         // Ids repeat across sites: the queue keys files by site and id together.
-        if (items.any { it.postId == p.uid && it.state != DlState.Failed }) return false
-        items.firstOrNull { it.postId == p.uid && it.direct && it.url == url }?.let {
+        if (items.any { it.pool == null && it.postId == p.uid && it.state != DlState.Failed }) return false
+        items.firstOrNull { it.pool == null && it.postId == p.uid && it.direct && it.url == url }?.let {
             if (paused) it.state = DlState.Paused else start(it)
             return true
         }
-        items.removeAll { it.postId == p.uid }
+        items.removeAll { it.pool == null && it.postId == p.uid }
         val d = Dl(p.uid, "${p.site}_${p.id}.${p.ext}", url, p.previewUrl, p.isVideo, p.site, if (p.source == Site.Konachan || p.source == Site.Danbooru && !p.isVideo) p.size else 0)
         items.add(0, d)
         if (paused) d.state = DlState.Paused else start(d)
         return true
+    }
+
+    fun addPool(pool: String, title: String, total: Int, pages: List<Pair<Int, Post>>): Int {
+        val existing = items.filter { it.pool == pool }.associateBy { it.postId }
+        val folder = existing.values.firstNotNullOfOrNull { it.folder } ?: poolFolder(title)
+        val digits = total.toString().length.coerceAtLeast(3)
+        var count = 0
+        val queued = mutableListOf<Dl>()
+        for ((number, post) in pages) {
+            val url = post.fileUrl ?: continue
+            val previous = existing[post.uid]
+            if (previous != null && previous.state != DlState.Failed) continue
+            val entry = if (previous != null && previous.url == url) {
+                previous
+            } else {
+                if (previous != null) {
+                    items.remove(previous)
+                    part(previous).delete()
+                }
+                val ext = post.ext.lowercase().takeIf { it.matches(Regex("[a-z0-9]{1,8}")) } ?: "bin"
+                val file = "${number.toString().padStart(digits, '0')}_${post.site}_${post.id}.$ext"
+                Dl(post.uid, file, url, post.previewUrl, post.isVideo, post.site,
+                    expected = if (post.isVideo) 0 else post.size, pool = pool, folder = folder).also(queued::add)
+            }
+            if (paused) entry.state = DlState.Paused else start(entry)
+            count++
+        }
+        items.addAll(0, queued)
+        return count
     }
 
     private fun start(d: Dl) {
@@ -298,7 +349,7 @@ object Downloads {
                 val list = withContext(Dispatchers.IO) { runCatching { Core.request("dl_status") as? JSONArray }.getOrNull() } ?: continue
                 for (i in 0 until list.length()) {
                     val st = list.getJSONObject(i)
-                    val d = items.firstOrNull { it.postId == st.optLong("id") } ?: continue
+                    val d = items.firstOrNull { !it.direct && it.postId == st.optLong("id") } ?: continue
                     if (d.direct || d.state == DlState.Paused || d.state == DlState.Done || d.state == DlState.Failed || d.publishing) continue
                     d.done = st.optLong("done"); d.total = st.optLong("total"); d.speed = st.optLong("speed")
                     when (st.optString("state")) {
@@ -351,6 +402,7 @@ object Downloads {
         // A file that is neither (a flash game, an archive) goes to Downloads:
         // the gallery takes only pictures and videos.
         val (collection, dir) = when {
+            d.folder != null -> MediaStore.Downloads.EXTERNAL_CONTENT_URI to Environment.DIRECTORY_DOWNLOADS
             video -> MediaStore.Video.Media.EXTERNAL_CONTENT_URI to Environment.DIRECTORY_MOVIES
             image -> MediaStore.Images.Media.EXTERNAL_CONTENT_URI to Environment.DIRECTORY_PICTURES
             else -> MediaStore.Downloads.EXTERNAL_CONTENT_URI to Environment.DIRECTORY_DOWNLOADS
@@ -358,7 +410,8 @@ object Downloads {
         val values = ContentValues().apply {
             put(MediaStore.MediaColumns.DISPLAY_NAME, d.file)
             put(MediaStore.MediaColumns.MIME_TYPE, mime)
-            put(MediaStore.MediaColumns.RELATIVE_PATH, "$dir/BooruHub")
+            put(MediaStore.MediaColumns.RELATIVE_PATH,
+                if (d.folder == null) "$dir/BooruHub" else "$dir/BooruHub/${poolFolder(d.folder)}")
             put(MediaStore.MediaColumns.IS_PENDING, 1)
         }
         val resolver = app.contentResolver
@@ -480,7 +533,7 @@ fun DownloadsScreen(hub: Hub) {
                 contentPadding = androidx.compose.foundation.layout.PaddingValues(start = 16.dp, end = 16.dp, bottom = 16.dp),
                 verticalArrangement = Arrangement.spacedBy(7.dp),
             ) {
-                items(shown, key = { it.postId }) { d ->
+                items(shown, key = { it.key }) { d ->
                     DlCard(d) {
                         if (d.state == DlState.Done) {
                             Downloads.open(ctx, d, hub)
@@ -553,6 +606,7 @@ private fun DlCard(d: Dl, onClick: () -> Unit) {
                 Text(d.file, style = T.mono.copy(fontSize = 12.sp, color = C.Text), maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
                 Text(pct, style = T.mono.copy(fontSize = 10.5.sp, color = pctColor, fontWeight = FontWeight.SemiBold))
             }
+            d.folder?.let { Text(it, style = T.tiny, maxLines = 1, overflow = TextOverflow.Ellipsis) }
             Text(meta, style = T.mono.copy(fontSize = 10.5.sp, color = if (d.error != null) C.Bad else C.N500), maxLines = if (d.error != null) 4 else 1, overflow = TextOverflow.Ellipsis)
             Box(Modifier.fillMaxWidth().height(4.dp).clip(S.pill).background(Color(0x14FFFFFF))) {
                 Box(Modifier.fillMaxWidth(if (d.state == DlState.Done) 1f else frac.coerceAtLeast(0.02f)).height(4.dp).clip(S.pill).background(barColor))

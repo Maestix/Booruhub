@@ -30,7 +30,10 @@ sealed interface Page {
     data class Collection(val id: Long) : Page
     /** A pool's posts in reading order, or a post's family. */
     class Artist(val name: String, val feed: Feed) : Page
-    class Posts(val title: String, val note: String, val feed: Feed, val empty: String = "Пусто") : Page
+    class Posts(
+        val title: String, val note: String, val feed: Feed,
+        val empty: String = "Пусто", val pool: Pool? = null,
+    ) : Page
 }
 
 /** A list of posts for one query, paged as the person scrolls. */
@@ -1337,6 +1340,66 @@ class Hub(app: Application) : AndroidViewModel(app) {
     /** A pool from a post: read on from that post, or see all its pages. */
     private var poolJob: Job? = null
 
+    val workingPools = mutableStateListOf<String>()
+
+    fun poolCollection(site: String, pool: Pool): Coll? =
+        colls.firstOrNull { it.pool == "$site:${pool.id}" }
+
+    fun exportPool(site: String, pool: Pool, download: Boolean) {
+        val key = "$site:${pool.id}"
+        if (!download) poolCollection(site, pool)?.let { page = Page.Collection(it.id); return }
+        if (key in workingPools) return
+        workingPools.add(key)
+        viewModelScope.launch {
+            try {
+                val ids = pool.posts.distinct()
+                val found = HashMap<Long, Post>()
+                for (chunk in ids.chunked(PAGE)) {
+                    for (post in E621.byIds(site, chunk)) found[post.id] = post
+                }
+                val posts = ids.mapNotNull(found::get)
+                val name = pool.name.trim().ifEmpty { "Пул ${pool.id}" }
+                if (posts.isEmpty()) {
+                    say("В пуле нет доступных постов")
+                    return@launch
+                }
+                if (download) {
+                    val indexed = ids.mapIndexedNotNull { index, id ->
+                        found[id]?.takeIf { !it.fileUrl.isNullOrBlank() }?.let { index + 1 to it }
+                    }
+                    val added = Downloads.addPool(key, name, ids.size, indexed)
+                    val skipped = ids.size - indexed.size
+                    val summary = when {
+                        indexed.isEmpty() -> "В пуле нет доступных оригиналов"
+                        added == 0 -> "Файлы уже в загрузках"
+                        else -> "В очередь добавлено: $added"
+                    }
+                    say(if (skipped > 0) "$summary · недоступно: $skipped" else summary)
+                } else {
+                    val list = collectionLock.withLock {
+                        withContext(Dispatchers.IO) {
+                            collsFrom(Core.ask("coll_from_pool", "pool" to key, "name" to name,
+                                "posts" to JSONArray(posts.map { it.toJson() })) as JSONArray)
+                        }.also(::showColls)
+                    }
+                    val saved = list.firstOrNull { it.pool == key }
+                    if (saved == null) {
+                        say("Коллекция не сохранилась")
+                    } else {
+                        val missing = ids.size - posts.size
+                        say(if (missing > 0) "Коллекция сохранена · недоступно: $missing" else "Коллекция «$name» сохранена")
+                    }
+                }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                say(humanError(e))
+            } finally {
+                workingPools.remove(key)
+            }
+        }
+    }
+
     fun openPool(pool: Pool, from: Post, read: Boolean) {
         // A second tap while the first loads: the first is dropped, not opened twice.
         poolJob?.cancel()
@@ -1368,7 +1431,7 @@ class Hub(app: Application) : AndroidViewModel(app) {
             } else {
                 under.clear(); viewer = null
                 markDanbooruLikes(feed, feed.posts)
-                page = Page.Posts(title, note, feed)
+                page = Page.Posts(title, note, feed, pool = pool)
             }
         }
     }

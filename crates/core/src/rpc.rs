@@ -449,9 +449,38 @@ impl Core {
                     while c.iter().any(|x| x.id == id) {
                         id += 1;
                     }
-                    c.push(Coll { id, parent, name, pinned: false, color, updated: now_ms(), posts: first.into_iter().collect() });
+                    c.push(Coll { id, parent, pool: None, name, pinned: false, color, updated: now_ms(), posts: first.into_iter().collect() });
                 })?;
                 Ok(self.colls_json())
+            }
+            "coll_from_pool" => {
+                let pool = str_arg(r, "pool")?;
+                let name = str_arg(r, "name")?.trim();
+                let mut posts: Vec<Post> = serde_json::from_value(r.get("posts").cloned().unwrap_or_default()).map_err(|_| bad("posts"))?;
+                if name.is_empty() || pool.is_empty() || posts.is_empty() {
+                    return Err(bad("pool"));
+                }
+                let mut stored = self.colls.guard();
+                if stored.iter().any(|c| c.pool.as_deref() == Some(pool)) {
+                    return Ok(to_json(&*stored));
+                }
+                let mut seen = std::collections::HashSet::new();
+                posts.retain(|p| seen.insert((p.site.clone(), p.id)));
+                for p in &mut posts {
+                    p.blocked = false;
+                }
+                let mut id = now_ms();
+                while stored.iter().any(|x| x.id == id) {
+                    id += 1;
+                }
+                let color = stored.len() as u32 % COLL_COLORS;
+                let collection = Coll { id, name: name.to_owned(), pinned: false, parent: None, pool: Some(pool.to_owned()), color, updated: now_ms(), posts };
+                stored.push(collection);
+                if let Err(e) = self.files.save("collections", &*stored) {
+                    stored.pop();
+                    return Err(saving(e));
+                }
+                Ok(to_json(&*stored))
             }
             "coll_edit" => {
                 let id = int_arg(r, "id")?;
@@ -727,6 +756,19 @@ mod tests {
         let list = ok(c.call(&json!({"m":"coll_remove","id":b}).to_string()));
         assert_eq!(list[1]["parent"], a);
         assert!(ok(set(&d, &json!(0)))[1]["parent"].is_null());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn pool_collection_keeps_order_and_reuses_saved_copy() {
+        let (c, dir) = core();
+        let request = json!({"m":"coll_from_pool", "pool":"e621:42", "name":"Comic", "posts":[{"id":9},{"id":4},{"id":9},{"id":8}]}).to_string();
+        let first = ok(c.call(&request));
+        assert_eq!(first[0]["pool"], "e621:42");
+        let ids: Vec<_> = first[0]["posts"].as_array().unwrap().iter().map(|p| p["id"].as_u64().unwrap()).collect();
+        assert_eq!(ids, [9, 4, 8]);
+        let again = Core::new(&dir, "test", None);
+        assert_eq!(ok(again.call(&request)), first);
         let _ = std::fs::remove_dir_all(dir);
     }
 

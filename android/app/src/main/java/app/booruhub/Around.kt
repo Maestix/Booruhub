@@ -1,5 +1,7 @@
 package app.booruhub
 
+import androidx.compose.foundation.horizontalScroll
+
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -154,6 +156,35 @@ fun PoolCards(hub: Hub, p: Post) {
                 Modifier.clip(S.pill).background(C.Violet.copy(alpha = 0.3f)).clickable { hub.openPool(pool, p, read = true) }.padding(horizontal = 11.dp, vertical = 6.dp),
             ) { Text(if (at > 0) "Читать дальше" else "Читать", style = T.small.copy(color = C.Violet300, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)) }
         }
+    }
+}
+
+@Composable
+fun PoolActions(hub: Hub, site: String, pool: Pool) {
+    val working = "$site:${pool.id}" in hub.workingPools
+    val saved = hub.poolCollection(site, pool) != null
+    var confirm by remember(pool.id, site) { mutableStateOf(false) }
+    Column(Modifier.fillMaxWidth().padding(start = 14.dp, end = 14.dp, bottom = 8.dp)) {
+        if (working) {
+            Text("Получаем страницы пула…", style = T.small)
+        } else if (pool.posts.isNotEmpty()) {
+            Row(
+                Modifier.horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                GhostButton(if (saved) "Открыть коллекцию" else "В коллекцию",
+                    { hub.exportPool(site, pool, download = false) }, icon = Icons.Folder)
+                GhostButton("Скачать пул", { confirm = true }, icon = Icons.Download)
+            }
+        }
+    }
+    if (confirm) ConfirmDialog(
+        "Скачать пул?",
+        "${pool.posts.size} страниц · Download/BooruHub/${poolFolder(pool.name.trim().ifBlank { "Пул ${pool.id}" })}",
+        "Скачать", { confirm = false },
+    ) {
+        confirm = false
+        hub.exportPool(site, pool, download = true)
     }
 }
 

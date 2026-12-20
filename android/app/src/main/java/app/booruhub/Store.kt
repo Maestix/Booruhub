@@ -39,6 +39,7 @@ data class Coll(
     val updatedAt: Long = System.currentTimeMillis(),
     val pinned: Boolean = false,
     val parent: Long? = null,
+    val pool: String? = null,
 )
 
 /** The design's source colours, for collection marks. */
@@ -89,7 +90,7 @@ fun collsFrom(a: JSONArray): List<Coll> = runCatching {
         val p = o.optJSONArray("posts") ?: JSONArray()
         Coll(o.getLong("id"), o.optString("name"), o.optInt("color"),
             (0 until p.length()).mapNotNull { runCatching { postFromJson(p.getJSONObject(it)) }.getOrNull() },
-            o.optLong("updated"), o.optBoolean("pinned"), o.optLong("parent").takeIf { it > 0 })
+            o.optLong("updated"), o.optBoolean("pinned"), o.optLong("parent").takeIf { it > 0 }, o.str("pool"))
     }
 }.getOrDefault(emptyList())
 

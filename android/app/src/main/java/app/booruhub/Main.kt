@@ -1,5 +1,7 @@
 package app.booruhub
 
+import androidx.compose.ui.input.pointer.pointerInput
+
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.rememberScrollState
@@ -193,13 +195,22 @@ fun App(hub: Hub) {
             label = "page",
         ) { page ->
             // A page covers its tab: the ground is laid here once, for every page.
-            if (page != null) Box(Modifier.fillMaxSize().background(C.Bg)) {
+            if (page != null) Box(
+                Modifier.fillMaxSize().background(C.Bg).pointerInput(Unit) {
+                    // Include blank areas of the overlay in hit testing so the tab underneath cannot receive them.
+                    awaitPointerEventScope { while (true) awaitPointerEvent() }
+                },
+            ) {
                 when (page) {
                     Page.Saved -> SavedScreen(hub)
                     Page.Blacklist -> BlacklistScreen(hub)
                     Page.Favorites -> FavoritesScreen(hub)
                     is Page.Artist -> ArtistScreen(hub, page)
-                    is Page.Posts -> FeedScreen(hub, page.feed, empty = page.empty, title = page.title, note = page.note, onBack = { hub.page = null })
+                    is Page.Posts -> FeedScreen(
+                        hub, page.feed, empty = page.empty, title = page.title, note = page.note,
+                        onBack = { hub.page = null },
+                        top = { page.pool?.let { PoolActions(hub, page.feed.site, it) } },
+                    )
                     is Page.Collection -> {
                         val c = hub.colls.firstOrNull { it.id == page.id }
                         val feed = hub.collFeed(page.id)

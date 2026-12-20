@@ -5,6 +5,13 @@ import org.junit.Assert.assertThrows
 import org.junit.Test
 
 class DownloadTest {
+    @Test fun poolNamesStayWithinOneFolder() {
+        assertEquals("Comic _ Part 1", poolFolder("Comic / Part 1"))
+        assertEquals("Пул", poolFolder(".."))
+        assertEquals("Глава 1", poolFolder("  Глава 1  "))
+        assertEquals(64, poolFolder("a".repeat(80)).length)
+    }
+
     @Test fun completeFileAndUnknownLength() {
         assertEquals(248001L, downloadSize(200, null, 0, 248001, 248001))
         assertEquals(248001L, downloadSize(200, null, 0, -1, 248001))

@@ -201,6 +201,8 @@ pub struct Coll {
     pub pinned: bool,
     #[serde(default)]
     pub parent: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pool: Option<String>,
     #[serde(default)]
     pub color: u32,
     #[serde(default)]
