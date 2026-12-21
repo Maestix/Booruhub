@@ -125,11 +125,20 @@ class MainActivity : ComponentActivity() {
         openFrom(intent)
     }
 
-    /** A watched query's notification names the query to open. */
     private fun openFrom(intent: android.content.Intent?) {
-        val id = intent?.getLongExtra(Watch.EXTRA_SAVED, 0L) ?: 0L
+        if (intent == null) return
+        if (intent.action == android.content.Intent.ACTION_VIEW) {
+            val uri = intent.data ?: return
+            val link = BooruLink.parse(uri.toString())
+            if (link != null) hub.openLink(link)
+            else if (uri.scheme == "https" || uri.scheme == "http") {
+                runCatching { openOutsideBooruHub(this, uri) }.onFailure { hub.say("Не удалось открыть ссылку") }
+            }
+            return
+        }
+        val id = intent.getLongExtra(Watch.EXTRA_SAVED, 0L)
         if (id != 0L) {
-            intent?.removeExtra(Watch.EXTRA_SAVED)
+            intent.removeExtra(Watch.EXTRA_SAVED)
             hub.openSavedById(id)
         }
     }

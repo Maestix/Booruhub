@@ -27,6 +27,48 @@
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
+
+            <intent-filter android:autoVerify="true">
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="https" />
+                <data android:scheme="http" />
+                <data android:host="e621.net" />
+                <data android:host="danbooru.donmai.us" />
+                <data android:path="/posts" />
+                <data android:pathPrefix="/posts/" />
+                <data android:path="/post/index" />
+                <data android:pathPrefix="/post/show/" />
+            </intent-filter>
+
+            <intent-filter android:autoVerify="true">
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="https" />
+                <data android:scheme="http" />
+                <data android:host="konachan.net" />
+                <data android:host="www.konachan.net" />
+                <data android:path="/post" />
+                <data android:path="/post/" />
+                <data android:path="/post/index" />
+                <data android:pathPrefix="/post/show/" />
+            </intent-filter>
+
+            <intent-filter android:autoVerify="true">
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="https" />
+                <data android:scheme="http" />
+                <data android:host="gelbooru.com" />
+                <data android:host="www.gelbooru.com" />
+                <data android:host="rule34.xxx" />
+                <data android:host="www.rule34.xxx" />
+                <data android:path="/index.php" />
+                <data android:path="/" />
+            </intent-filter>
         </activity>
 
         <service

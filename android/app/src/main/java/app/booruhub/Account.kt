@@ -61,7 +61,7 @@ enum class SettingsSection(val title: String, val hint: String, val icon: androi
             Media -> "история жесты лайк избранное кеш видео двойной тап очистить изображения сеть"
             Alerts -> "подписки слежение"
             Backup -> "файл импорт экспорт бэкап"
-            About -> "о программе скачать проверить"
+            About -> "о программе скачать проверить открытие ссылок"
         }
         return "$title $hint $extra".contains(text.trim(), ignoreCase = true)
     }
@@ -338,7 +338,16 @@ private fun SettingsContent(hub: Hub, section: SettingsSection?, query: String, 
         }
 
         if (section == SettingsSection.About) Group("О ПРОГРАММЕ") {
-            SettingRow("Версия", "${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})", hairline = false)
+            SettingRow("Открытие ссылок", "Настройки Android", hairline = false) {
+                val action = if (android.os.Build.VERSION.SDK_INT >= 31) {
+                    android.provider.Settings.ACTION_APP_OPEN_BY_DEFAULT_SETTINGS
+                } else {
+                    android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS
+                }
+                val settings = android.content.Intent(action, android.net.Uri.parse("package:${ctx.packageName}"))
+                runCatching { ctx.startActivity(settings) }.onFailure { hub.say("Не удалось открыть настройки Android") }
+            }
+            SettingRow("Версия", "${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})")
             SettingRow("Источники", Site.entries.joinToString(" · ") { it.title }, valueColor = C.Violet300)
             // GPL-3.0 section 7(b): versions passed on keep this line (see NOTICE).
             SettingRow("Автор", "Maestix", valueColor = C.Violet300)

@@ -623,7 +623,7 @@ private fun InfoPanel(
                 runCatching { ctx.startActivity(Intent.createChooser(send, null)) }
             }
             Square(Icons.External, C.N300, C.Tint) {
-                runCatching { ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(p.webUrl))) }
+                runCatching { openOutsideBooruHub(ctx, Uri.parse(p.webUrl)) }
             }
         }
     }

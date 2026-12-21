@@ -57,6 +57,7 @@ class Feed(tags: String = "") {
     val mix = mutableStateListOf<String>()
     /** A pool's posts by id, in order: the feed pages through these instead of a query. */
     var ids: List<Long>? = null
+    var openFirstFromLink = false
     /**
      * A reset asked for but not yet done (it failed or was cancelled): the
      * posts on screen belong to the old query, so the next load starts over
@@ -376,6 +377,11 @@ class Hub(app: Application) : AndroidViewModel(app) {
                 pushLogins()
                 say("${s.title}: вы вошли")
                 if (main.site == s.code || main.site == MIX) { main.posts.clear(); main.error = null; load(main, reset = true) }
+                val pending = linkWaitingForKey
+                if (pending?.site == s) {
+                    linkWaitingForKey = null
+                    if (tab == Tab.Settings && settingsSection == SettingsSection.Accounts && page == null) openLink(pending)
+                }
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -1050,6 +1056,10 @@ class Hub(app: Application) : AndroidViewModel(app) {
                     }
                     feed.posts.addAll(added)
                     markDanbooruLikes(feed, added)
+                    if (feed.openFirstFromLink && feed.posts.isNotEmpty() && (page as? Page.Posts)?.feed === feed) {
+                        feed.openFirstFromLink = false
+                        open(feed, 0)
+                    }
                     feed.page++
                     // A mixed feed ends when every site has; one round may bring nothing while a slow site catches up.
                     if (got.isEmpty() && ids == null && feed.site != MIX) feed.end = true
@@ -1313,6 +1323,29 @@ class Hub(app: Application) : AndroidViewModel(app) {
 
     fun forgetRecent() {
         recent.clear(); prefs.edit().remove("recent").apply()
+    }
+
+    private var linkWaitingForKey: BooruLink? = null
+
+    internal fun openLink(link: BooruLink) {
+        linkWaitingForKey = null
+        if (web != null) closeWeb(solved = false)
+        clearPicks()
+        if (!ready(link.site)) {
+            linkWaitingForKey = link
+            needKey(link.site)
+            return
+        }
+        viewer = null
+        under.clear()
+        val feed = Feed(link.tags).apply {
+            site = link.site.code
+            order = ""
+            ids = link.postId?.let(::listOf)
+            openFirstFromLink = link.postId != null
+        }
+        val label = link.postId?.let { "Пост #$it" } ?: link.tags
+        page = Page.Posts(link.site.title, label, feed, empty = if (link.postId != null) "Пост недоступен" else "Ничего не нашлось")
     }
 
     fun open(feed: Feed, index: Int) {
