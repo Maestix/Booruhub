@@ -5,6 +5,24 @@ import org.junit.Assert.assertNull
 import org.junit.Test
 
 class BooruLinkTest {
+    @Test fun opensSharedPostsWithOrWithoutTitle() {
+        for (site in Site.entries) {
+            val url = site.postUrl(42)
+            val expected = BooruLink(site, postId = 42)
+            assertEquals(expected, BooruLink.fromShare(url))
+            assertEquals(expected, BooruLink.fromShare("Название поста\n$url текст"))
+        }
+        val video = "https://aws-mp4.rule34.xxx//images/2547/example.mp4?16325579"
+        assertEquals(BooruLink(Site.Rule34, videoUrl = video), BooruLink.fromShare("Video $video"))
+    }
+
+    @Test fun ignoresUnrelatedShares() {
+        assertNull(BooruLink.fromShare(null))
+        assertNull(BooruLink.fromShare("Просто текст"))
+        assertNull(BooruLink.fromShare("https://e621.net.example.org/posts/42"))
+        assertNull(BooruLink.fromShare("https://example.org/?next=https://e621.net/posts/42"))
+    }
+
     @Test fun opensCanonicalPostsOnEverySource() {
         for (site in Site.entries) {
             assertEquals(BooruLink(site, postId = 42), BooruLink.parse(site.postUrl(42)))

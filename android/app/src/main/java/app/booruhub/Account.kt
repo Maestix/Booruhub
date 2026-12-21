@@ -48,22 +48,27 @@ import kotlinx.coroutines.withContext
 
 enum class SettingsSection(val title: String, val hint: String, val icon: androidx.compose.ui.graphics.vector.ImageVector) {
     Accounts("Аккаунты", "Вход, API-ключи и Cloudflare", Icons.User),
-    Feed("Лента и фильтры", "Оформление, сетка, рейтинги и чёрный список", Icons.Grid),
-    Media("Просмотр и память", "Жесты, история, перемотка и кэш", Icons.Play),
+    Appearance("Оформление", "Тема, цвет, панели и сетка ленты", Icons.Grid),
+    Filters("Фильтры ленты", "Рейтинги и чёрный список", Icons.Shield),
+    Media("Просмотрщик", "Оригиналы, жесты и перемотка видео", Icons.Play),
+    Links("Открытие ссылок", "Домены Android и «Поделиться»", Icons.External),
     Alerts("Уведомления", "Новые посты по запросам", Icons.Comment),
-    Backup("Резервная копия", "Сохранить или восстановить данные", Icons.Folder),
-    About("Обновления и версия", "GitHub, лицензия и автор", Icons.Refresh);
+    Storage("Данные и память", "История, резервная копия и кэш", Icons.Folder),
+    About("О приложении", "Обновления, версия и лицензия", Icons.Refresh);
 
     fun matches(text: String): Boolean {
         val extra = when (this) {
             Accounts -> Site.entries.joinToString(" ") { it.title } + " логин пароль выход"
-            Feed -> "форма тема amoled амолед цвет акцент панели скрытие сетка колонки safe questionable explicit блокировка черный"
-            Media -> "история жесты лайк избранное кеш видео двойной тап очистить изображения сеть"
+            Appearance -> "форма плиток amoled амолед чёрный фон акцент скрывать панели при прокрутке колонки столбцов в ленте лента"
+            Filters -> "safe questionable explicit блокировка лента рейтинг"
+            Media -> "лайк избранное двойной тап фото зум масштаб перемотка двойным тапом"
+            Links -> "ссылки браузер chrome хром по умолчанию открыть ссылку"
             Alerts -> "подписки слежение"
-            Backup -> "файл импорт экспорт бэкап"
-            About -> "о программе скачать проверить открытие ссылок"
+            Storage -> "файл импорт экспорт бэкап сохранить восстановить очистить историю кеш изображений хранить последние 100 постов"
+            About -> "о программе скачать проверить github автор исходный код источники новые версии"
         }
-        return "$title $hint $extra".contains(text.trim(), ignoreCase = true)
+        fun normalize(s: String) = s.lowercase().replace('ё', 'е')
+        return normalize("$title $hint $extra").contains(normalize(text.trim()))
     }
 }
 
@@ -78,7 +83,7 @@ private fun SettingsIndex(hub: Hub, cache: Long, query: String, onQuery: (String
             if (index > 0) Hairline()
             val tint = when (item) {
                 SettingsSection.Accounts, SettingsSection.Alerts -> C.Violet300
-                SettingsSection.Feed, SettingsSection.Backup -> C.Accent
+                SettingsSection.Appearance, SettingsSection.Storage -> C.Accent
                 else -> C.Sky
             }
             Row(Modifier.fillMaxWidth().clickable { hub.settingsSection = item }.padding(14.dp),
@@ -90,8 +95,8 @@ private fun SettingsIndex(hub: Hub, cache: Long, query: String, onQuery: (String
                     Text(item.title, style = T.card)
                     Text(when (item) {
                         SettingsSection.Accounts -> "Подключено ${hub.logins.size + (if (hub.user != null) 1 else 0)} из ${Site.entries.count { it != Site.Konachan }} · API и Cloudflare"
-                        SettingsSection.Media -> item.hint + if (cache >= 0) " · ${bytes(cache)}" else ""
-                        SettingsSection.About -> "BooruHub ${BuildConfig.VERSION_NAME}"
+                        SettingsSection.Storage -> item.hint + if (cache >= 0) " · ${bytes(cache)}" else ""
+                        SettingsSection.About -> "Обновления и лицензия · ${BuildConfig.VERSION_NAME}"
                         else -> item.hint
                     }, style = T.small.copy(color = C.N400, fontSize = 12.sp))
                 }
@@ -138,8 +143,8 @@ private fun SettingsContent(hub: Hub, section: SettingsSection?, query: String, 
     var cache by remember { mutableLongStateOf(-1L) }
     var cacheTick by remember { mutableLongStateOf(0L) }
     val scope = rememberCoroutineScope()
-    LaunchedEffect(cacheTick) {
-        if (section == null || section == SettingsSection.Media) cache = withContext(Dispatchers.IO) {
+    LaunchedEffect(cacheTick, section) {
+        if (section == null || section == SettingsSection.Storage) cache = withContext(Dispatchers.IO) {
             runCatching { SingletonImageLoader.get(ctx).diskCache?.size ?: 0L }.getOrDefault(0L)
         }
     }
@@ -185,7 +190,7 @@ private fun SettingsContent(hub: Hub, section: SettingsSection?, query: String, 
                     valueColor = C.Violet300, hairline = site != Site.E621) { hub.openCloudflare(site.code) }
             }
         }
-        if (section == SettingsSection.Feed) Group("ОФОРМЛЕНИЕ") {
+        if (section == SettingsSection.Appearance) Group("ТЕМА И ПАНЕЛИ") {
             ToggleRow("Чёрный фон AMOLED", C.amoled, hairline = false) { hub.chooseTheme(black = it) }
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Text("Акцент", style = T.body, modifier = Modifier.weight(1f).padding(start = 14.dp))
@@ -201,7 +206,7 @@ private fun SettingsContent(hub: Hub, section: SettingsSection?, query: String, 
             }
             ToggleRow("Скрывать панели при прокрутке", hub.autoHide, onChange = hub::chooseAutoHide)
         }
-        if (section == SettingsSection.Feed) Group("РЕЙТИНГИ") {
+        if (section == SettingsSection.Filters) Group("РЕЙТИНГИ И БЛОКИРОВКИ") {
             listOf("s" to "Safe", "q" to "Questionable", "e" to "Explicit").forEachIndexed { i, (r, label) ->
                 ToggleRow(label, r in hub.ratings, hairline = i > 0) { hub.setRating(r, it) }
             }
@@ -209,7 +214,7 @@ private fun SettingsContent(hub: Hub, section: SettingsSection?, query: String, 
                 hub.page = Page.Blacklist
             }
         }
-        if (section == SettingsSection.Feed) Group("СЕТКА") {
+        if (section == SettingsSection.Appearance) Group("СЕТКА ЛЕНТЫ") {
             TilePreview(hub)
             SettingRow("Столбцов в ленте", "${hub.columns}", valueColor = C.Violet300) {
                 hub.chooseColumns(if (hub.columns == 3) 2 else 3)
@@ -225,12 +230,14 @@ private fun SettingsContent(hub: Hub, section: SettingsSection?, query: String, 
             }
         }
 
-        if (section == SettingsSection.Media) Group("ЖЕСТЫ И ИСТОРИЯ") {
+        if (section == SettingsSection.Media) Group("ЖЕСТЫ") {
             SettingRow("Двойной тап по фото", if (hub.doubleLike) "Лайк" else "Зум", C.Accent, hairline = false) {
                 hub.chooseDoubleLike(!hub.doubleLike)
             }
             Text("Касание скрывает панели, свайп вниз закрывает просмотр. Для масштаба сведите или разведите пальцы.", style = T.small, modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp))
-            ToggleRow("Хранить последние 100 постов", hub.recording, onChange = hub::chooseRecording)
+        }
+        if (section == SettingsSection.Storage) Group("ИСТОРИЯ ПРОСМОТРОВ") {
+            ToggleRow("Хранить последние 100 постов", hub.recording, hairline = false, onChange = hub::chooseRecording)
             var clearing by remember { mutableStateOf(false) }
             SettingRow("История на устройстве", "Очистить", C.Bad) { clearing = true }
             if (clearing) ConfirmDialog("Очистить историю?", "Просмотренные посты исчезнут из истории на этом устройстве.", "Очистить", { clearing = false }) {
@@ -238,7 +245,7 @@ private fun SettingsContent(hub: Hub, section: SettingsSection?, query: String, 
                 clearing = false
             }
         }
-        if (section == SettingsSection.Media) Group("КЭШ ИЗОБРАЖЕНИЙ") {
+        if (section == SettingsSection.Storage) Group("КЭШ ИЗОБРАЖЕНИЙ") {
             val limit = SingletonImageLoader.get(ctx).diskCache?.maxSize ?: 0L
             if (cache >= 0 && limit > 0) {
                 SettingRow("Занято", "${bytes(cache)} из ${bytes(limit)}", hairline = false)
@@ -275,7 +282,7 @@ private fun SettingsContent(hub: Hub, section: SettingsSection?, query: String, 
             )
         }
 
-        if (section == SettingsSection.Backup) Group("ДАННЫЕ ПРИЛОЖЕНИЯ") {
+        if (section == SettingsSection.Storage) Group("РЕЗЕРВНАЯ КОПИЯ") {
             var keys by remember { mutableStateOf(false) }
             var restoring by remember { mutableStateOf<android.net.Uri?>(null) }
             val save = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
@@ -337,8 +344,8 @@ private fun SettingsContent(hub: Hub, section: SettingsSection?, query: String, 
             )
         }
 
-        if (section == SettingsSection.About) Group("О ПРОГРАММЕ") {
-            SettingRow("Открытие ссылок", "Настройки Android", hairline = false) {
+        if (section == SettingsSection.Links) Group("ССЫЛКИ НА БУРУ") {
+            SettingRow("Выбрать домены в Android", "", labelColor = C.Violet300, hairline = false) {
                 val action = if (android.os.Build.VERSION.SDK_INT >= 31) {
                     android.provider.Settings.ACTION_APP_OPEN_BY_DEFAULT_SETTINGS
                 } else {
@@ -347,8 +354,20 @@ private fun SettingsContent(hub: Hub, section: SettingsSection?, query: String, 
                 val settings = android.content.Intent(action, android.net.Uri.parse("package:${ctx.packageName}"))
                 runCatching { ctx.startActivity(settings) }.onFailure { hub.say("Не удалось открыть настройки Android") }
             }
-            SettingRow("Версия", "${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})")
-            SettingRow("Источники", Site.entries.joinToString(" · ") { it.title }, valueColor = C.Violet300)
+            Text(
+                "Выберите нужные домены в настройках Android. Если ссылка осталась в браузере, нажмите «Поделиться» → BooruHub.",
+                style = T.small.copy(fontSize = 12.sp, color = C.N500),
+                modifier = Modifier.padding(start = 14.dp, end = 14.dp, bottom = 12.dp),
+            )
+        }
+        if (section == SettingsSection.About) Group("О ПРОГРАММЕ") {
+            SettingRow("Версия", "${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})", hairline = false)
+            Hairline()
+            Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text("Источники", style = T.body.copy(fontSize = 14.sp, color = C.Text))
+                Text(Site.entries.joinToString(" · ") { it.title },
+                    style = T.mono.copy(fontSize = 12.sp, color = C.Violet300))
+            }
             // GPL-3.0 section 7(b): versions passed on keep this line (see NOTICE).
             SettingRow("Автор", "Maestix", valueColor = C.Violet300)
             SettingRow("Лицензия", "GPL-3.0", valueColor = C.Violet300)

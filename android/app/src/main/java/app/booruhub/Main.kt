@@ -127,6 +127,12 @@ class MainActivity : ComponentActivity() {
 
     private fun openFrom(intent: android.content.Intent?) {
         if (intent == null) return
+        if (intent.action == android.content.Intent.ACTION_SEND) {
+            val link = BooruLink.fromShare(intent.getCharSequenceExtra(android.content.Intent.EXTRA_TEXT))
+            if (link != null) hub.openLink(link)
+            else hub.say("Не удалось найти поддерживаемую ссылку на буру")
+            return
+        }
         if (intent.action == android.content.Intent.ACTION_VIEW) {
             val uri = intent.data ?: return
             val link = BooruLink.parse(uri.toString())

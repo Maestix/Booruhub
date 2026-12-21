@@ -13,6 +13,15 @@ internal data class BooruLink(
     val videoUrl: String? = null,
 ) {
     companion object {
+        private val sharedUrl = Regex("""(?:^|\s)(https?://[^\s<>"“”]+)""", RegexOption.IGNORE_CASE)
+
+        fun fromShare(text: CharSequence?): BooruLink? {
+            if (text == null || text.length > 32_768) return null
+            return sharedUrl.findAll(text).firstNotNullOfOrNull { match ->
+                parse(match.groupValues[1])
+            }
+        }
+
         fun parse(raw: String): BooruLink? {
             val url = raw.toHttpUrlOrNull() ?: return null
             if (url.username.isNotEmpty() || url.password.isNotEmpty()) return null
