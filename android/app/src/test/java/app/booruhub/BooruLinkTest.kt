@@ -28,6 +28,29 @@ class BooruLinkTest {
         assertNull(BooruLink.parse("https://rule34.xxx/?page=forum&s=view&id=42"))
     }
 
+    @Test fun opensDirectRule34Mp4AndPreservesItsQuery() {
+        val url = "https://aws-mp4.rule34.xxx//images/2547/example.mp4?16325579"
+        assertEquals(BooruLink(Site.Rule34, videoUrl = url), BooruLink.parse(url))
+        assertEquals(BooruLink(Site.Rule34, videoUrl = url.replace("//images", "/images")),
+            BooruLink.parse(url.replace("//images", "/images")))
+        assertNull(BooruLink.parse(url.replace(".mp4", ".jpg")))
+        assertNull(BooruLink.parse(url.replace("https:", "http:")))
+        assertNull(BooruLink.parse(url.replace("rule34.xxx", "rule34.xxx.example.org")))
+    }
+
+    @Test fun opensMp4AndWebmOnTheOtherMediaHosts() {
+        val hosts = mapOf(
+            Site.E621 to "static1.e621.net/data/example",
+            Site.Danbooru to "cdn.donmai.us/original/example",
+            Site.Gelbooru to "video-cdn1.gelbooru.com/video/example",
+            Site.Konachan to "konachan.net/image/example",
+        )
+        for ((site, path) in hosts) for (extension in listOf("mp4", "webm")) {
+            val url = "https://$path.$extension"
+            assertEquals(BooruLink(site, videoUrl = url), BooruLink.parse(url))
+        }
+    }
+
     @Test fun ignoresUnrelatedPagesAndInvalidIds() {
         for (url in listOf(
             "https://e621.net.example.com/posts/42",

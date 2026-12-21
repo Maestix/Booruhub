@@ -69,6 +69,24 @@
                 <data android:path="/index.php" />
                 <data android:path="/" />
             </intent-filter>
+            <intent-filter android:autoVerify="true">
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="https" />
+                <data android:host="aws-mp4.rule34.xxx" />
+                <data android:host="static1.e621.net" />
+                <data android:host="cdn.donmai.us" />
+                <data android:host="video-cdn1.gelbooru.com" />
+                <data android:host="konachan.net" />
+                <data android:host="www.konachan.net" />
+                <data android:pathPattern="/.*\\.mp4" />
+                <data android:pathPattern="/.*\\.webm" />
+                <data android:pathSuffix=".mp4" />
+                <data android:pathSuffix=".webm" />
+                <data android:pathSuffix=".MP4" />
+                <data android:pathSuffix=".WEBM" />
+            </intent-filter>
         </activity>
 
         <service

@@ -139,6 +139,7 @@ class MainActivity : ComponentActivity() {
         val id = intent.getLongExtra(Watch.EXTRA_SAVED, 0L)
         if (id != 0L) {
             intent.removeExtra(Watch.EXTRA_SAVED)
+            hub.closeDirectVideo()
             hub.openSavedById(id)
         }
     }
@@ -255,6 +256,10 @@ fun App(hub: Hub) {
         ) {
             // The last viewer stays drawn while it fades out.
             rememberLast(hub.viewer)?.let { (feed, index) -> androidx.compose.runtime.key(feed) { ViewerScreen(hub, feed, index) } }
+        }
+
+        hub.directVideo?.let { (site, url) ->
+            androidx.compose.runtime.key(url) { DirectVideoScreen(hub, site, url) }
         }
 
         hub.web?.let { WebScreen(hub, it) }

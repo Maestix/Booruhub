@@ -858,6 +858,23 @@ private fun Still(
     }
 }
 
+@Composable
+internal fun DirectVideoScreen(hub: Hub, site: Site, url: String) {
+    BackHandler { hub.closeDirectVideo() }
+    Box(Modifier.fillMaxSize().background(Color.Black).windowInsetsPadding(WindowInsets.navigationBars)) {
+        Video(url, above = 0.dp, chrome = true, step = hub.seekStep, takeReveal = { false }, onPlaying = {})
+        Row(
+            Modifier.align(Alignment.TopStart).windowInsetsPadding(WindowInsets.statusBars).padding(12.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            RoundButton(Icons.Back, hub::closeDirectVideo, size = 36.dp, bg = Color(0x99140F1D))
+            Text("Видео · ${site.title}", style = T.body, modifier = Modifier.clip(S.pill)
+                .background(Color(0x99140F1D)).padding(horizontal = 12.dp, vertical = 6.dp))
+        }
+    }
+}
+
 /**
  * A video with our own controls. A tap plays and pauses (a big play mark
  * shows while paused); the seek bar sits right above the viewer's buttons and
@@ -1312,7 +1329,18 @@ object Players {
     private fun build(ctx: android.content.Context): ExoPlayer =
         // When a hardware decoder refuses the stream, try the next one
         // (down to the software decoder) instead of stopping on a black frame.
-        ExoPlayer.Builder(ctx, DefaultRenderersFactory(ctx).setEnableDecoderFallback(true))
+        ExoPlayer.Builder(
+            ctx,
+            DefaultRenderersFactory(ctx)
+                .setEnableDecoderFallback(true)
+                .setMediaCodecSelector { mime, secure, tunneling ->
+                    val decoders = androidx.media3.exoplayer.mediacodec.MediaCodecSelector.DEFAULT
+                        .getDecoderInfos(mime, secure, tunneling)
+                    // Goldfish AVC can fail after successful initialization, too late for Media3's fallback.
+                    if (mime == "video/avc") decoders.sortedBy { it.name == "c2.goldfish.h264.decoder" }
+                    else decoders
+                },
+        )
             .setMediaSourceFactory(DefaultMediaSourceFactory(VideoCache.factory(ctx)))
             // Playback starts (and resumes after a seek) on a second of video
             // instead of the default 2.5: booru files are often 5–10 Mbit/s.

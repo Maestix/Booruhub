@@ -1327,10 +1327,23 @@ class Hub(app: Application) : AndroidViewModel(app) {
 
     private var linkWaitingForKey: BooruLink? = null
 
+    var directVideo by mutableStateOf<Pair<Site, String>?>(null)
+        private set
+
+    fun closeDirectVideo() { directVideo = null }
+
     internal fun openLink(link: BooruLink) {
         linkWaitingForKey = null
         if (web != null) closeWeb(solved = false)
         clearPicks()
+        directVideo = link.videoUrl?.let { link.site to it }
+        if (directVideo != null) {
+            (page as? Page.Posts)?.feed?.openFirstFromLink = false
+            viewer = null
+            under.clear()
+            reopenComments = false
+            return
+        }
         if (!ready(link.site)) {
             linkWaitingForKey = link
             needKey(link.site)

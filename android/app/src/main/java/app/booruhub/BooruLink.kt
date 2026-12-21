@@ -6,11 +6,28 @@ import android.content.Intent
 import android.net.Uri
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 
-internal data class BooruLink(val site: Site, val postId: Long? = null, val tags: String = "") {
+internal data class BooruLink(
+    val site: Site,
+    val postId: Long? = null,
+    val tags: String = "",
+    val videoUrl: String? = null,
+) {
     companion object {
         fun parse(raw: String): BooruLink? {
             val url = raw.toHttpUrlOrNull() ?: return null
             if (url.username.isNotEmpty() || url.password.isNotEmpty()) return null
+            val videoSite = when (url.host) {
+                "static1.e621.net" -> Site.E621
+                "cdn.donmai.us" -> Site.Danbooru
+                "video-cdn1.gelbooru.com" -> Site.Gelbooru
+                "aws-mp4.rule34.xxx" -> Site.Rule34
+                "konachan.net", "www.konachan.net" -> Site.Konachan
+                else -> null
+            }
+            val extension = url.pathSegments.lastOrNull()?.substringAfterLast('.', "")?.lowercase()
+            if (videoSite != null && url.isHttps && url.port == 443 && extension in listOf("mp4", "webm")) {
+                return BooruLink(videoSite, videoUrl = url.toString())
+            }
             val site = when (url.host) {
                 "e621.net" -> Site.E621
                 "danbooru.donmai.us" -> Site.Danbooru
