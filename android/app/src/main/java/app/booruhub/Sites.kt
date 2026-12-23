@@ -1,6 +1,7 @@
 package app.booruhub
 
-import android.net.Uri
+import androidx.core.net.toUri
+
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -286,7 +287,7 @@ fun SiteLogin(hub: Hub, s: Site, hairline: Boolean) {
             }
             GhostButton(
                 "Открыть страницу с ключом",
-                { runCatching { openOutsideBooruHub(ctx, Uri.parse(s.keyPage)) } },
+                { runCatching { openOutsideBooruHub(ctx, s.keyPage.toUri()) } },
                 Modifier.fillMaxWidth(), color = C.Violet, icon = Icons.External,
             )
         }

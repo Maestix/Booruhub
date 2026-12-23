@@ -1,5 +1,7 @@
 package app.booruhub
 
+import androidx.compose.runtime.mutableIntStateOf
+
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ModalBottomSheet
@@ -95,7 +97,7 @@ private fun PickerSheet(card: Picker, onClose: () -> Unit) {
 
 /** One of the design's filter cards: a mono label, a value, a tap for the next value. */
 class Filter(val label: String, val options: List<Pair<String, String>>) {
-    var index by mutableStateOf(0)
+    var index by mutableIntStateOf(0)
     val token get() = options[index].first
 }
 

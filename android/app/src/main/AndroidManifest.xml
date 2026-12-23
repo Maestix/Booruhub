@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
-<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
 
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
@@ -11,6 +12,8 @@
     <application
         android:name=".BooruApp"
         android:allowBackup="false"
+        android:fullBackupContent="false"
+        android:dataExtractionRules="@xml/data_extraction_rules"
         android:icon="@mipmap/ic_launcher"
         android:roundIcon="@mipmap/ic_launcher"
         android:label="BooruHub"
@@ -87,10 +90,13 @@
                 <data android:host="www.konachan.net" />
                 <data android:pathPattern="/.*\\.mp4" />
                 <data android:pathPattern="/.*\\.webm" />
-                <data android:pathSuffix=".mp4" />
-                <data android:pathSuffix=".webm" />
-                <data android:pathSuffix=".MP4" />
-                <data android:pathSuffix=".WEBM" />
+                <data android:pathPattern="/.*\\.MP4" />
+                <data android:pathPattern="/.*\\.WEBM" />
+                <!-- Android 12+ also matches filenames containing additional dots. -->
+                <data android:pathSuffix=".mp4" tools:targetApi="s" />
+                <data android:pathSuffix=".webm" tools:targetApi="s" />
+                <data android:pathSuffix=".MP4" tools:targetApi="s" />
+                <data android:pathSuffix=".WEBM" tools:targetApi="s" />
             </intent-filter>
         </activity>
 

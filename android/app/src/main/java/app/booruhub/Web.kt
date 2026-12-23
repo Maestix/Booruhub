@@ -1,5 +1,7 @@
 package app.booruhub
 
+import androidx.core.net.toUri
+
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
 import android.annotation.SuppressLint
@@ -61,7 +63,7 @@ fun WebScreen(hub: Hub, web: Web) {
     val danbooru = cf && web.site == Site.Danbooru.code
 
     // The site whose check this is, as an origin: its pages are where the check ends.
-    val origin = remember(web.url) { android.net.Uri.parse(web.url).let { "${it.scheme}://${it.host}" } }
+    val origin = remember(web.url) { web.url.toUri().let { "${it.scheme}://${it.host}" } }
     val initialPass = remember(web) { if (cf) WebCookies.value(origin, "cf_clearance") else null }
     fun newPass() = cf && WebCookies.value(origin, "cf_clearance")?.let { it != initialPass } == true
     BackHandler { hub.closeWeb(solved = newPass()) }

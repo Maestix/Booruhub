@@ -32,18 +32,18 @@ Android-клиент для e621, Danbooru, Gelbooru, Rule34 и Konachan: по �
 
 ## 📲 Установка
 
-APK в [Releases](../../releases). Android 10+, arm64.
+APK в [Releases](../../releases). Android 10+, arm64 и x86_64.
 
 Gelbooru и Rule34 требуют бесплатный API-ключ из настроек аккаунта на сайте: «Настройки → Другие источники». e621 и Danbooru работают без входа, но Danbooru тогда ищет максимум по двум тегам.
 
 ## 🛠️ Сборка
 
-Compose поверх ядра на Rust (`crates/core`, JNI в `crates/android`). Нужны JDK 17, Android SDK 37, NDK `29.0.14206865`, Rust 1.88+ с `aarch64-linux-android`.
+Compose поверх ядра на Rust (`crates/core`, JNI в `crates/android`). Нужны JDK 17, Android SDK 37, NDK `29.0.14206865`, Rust 1.88+ с `aarch64-linux-android` и `x86_64-linux-android`.
 
 ```sh
 cd android
-./gradlew assembleRelease              # телефон
-./gradlew assembleRelease -Pemulator   # + x86_64
+./gradlew assembleRelease              # arm64 и x86_64
+./gradlew assembleRelease -Parm64Only  # только arm64
 cargo test -p booruhub-core            # тесты ядра
 ```
 

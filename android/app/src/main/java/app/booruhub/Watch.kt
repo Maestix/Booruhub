@@ -1,5 +1,7 @@
 package app.booruhub
 
+import androidx.core.content.edit
+
 import android.Manifest
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -86,16 +88,16 @@ object Watch {
         }
         val list = savedFrom(Core.ask("saved_check", "rating" to rating) as? JSONArray ?: return)
         val seen = ctx.getSharedPreferences("watch", Context.MODE_PRIVATE)
-        val edit = seen.edit()
-        for (q in list.filter { it.watch }) {
-            // Opening the query moves its "seen" post on: counting starts again from 0.
-            // A mixed query's seen posts are by site: the whole of it is compared.
-            val same = seen.getString("k.${q.id}", null)?.let { it == q.seenKey } ?: (seen.getLong("s.${q.id}", -1L) == q.seenId)
-            val before = if (same) seen.getInt("n.${q.id}", 0) else 0
-            if (q.fresh > before && !notify(ctx, q)) continue
-            edit.putInt("n.${q.id}", q.fresh).putLong("s.${q.id}", q.seenId).putString("k.${q.id}", q.seenKey)
+        seen.edit {
+            for (q in list.filter { it.watch }) {
+                // Opening the query moves its "seen" post on: counting starts again from 0.
+                // A mixed query's seen posts are by site: the whole of it is compared.
+                val same = seen.getString("k.${q.id}", null)?.let { it == q.seenKey } ?: (seen.getLong("s.${q.id}", -1L) == q.seenId)
+                val before = if (same) seen.getInt("n.${q.id}", 0) else 0
+                if (q.fresh > before && !notify(ctx, q)) continue
+                putInt("n.${q.id}", q.fresh).putLong("s.${q.id}", q.seenId).putString("k.${q.id}", q.seenKey)
+            }
         }
-        edit.apply()
     }
 
     private fun notify(ctx: Context, q: Saved): Boolean {

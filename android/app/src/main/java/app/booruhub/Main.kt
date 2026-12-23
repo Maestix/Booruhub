@@ -379,7 +379,7 @@ fun NavPill(hub: Hub, modifier: Modifier = Modifier) {
         val x by animateDpAsState((w + gap) * at, spring(dampingRatio = 0.68f, stiffness = 420f), label = "pill")
         Box(
             Modifier
-                .offset(x = x)
+                .offset { androidx.compose.ui.unit.IntOffset(x.roundToPx(), 0) }
                 .width(w)
                 .height(42.dp)
                 .clip(RoundedCornerShape(24.dp))

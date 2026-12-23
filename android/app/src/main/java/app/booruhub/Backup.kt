@@ -1,5 +1,7 @@
 package app.booruhub
 
+import androidx.core.content.edit
+
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
@@ -51,20 +53,21 @@ object Backup {
         val prefs = ctx.getSharedPreferences("booruhub", Context.MODE_PRIVATE)
         // Keys the file does not carry stay as they are.
         val hasKeys = settings.keys().asSequence().any(::secret)
-        val e = prefs.edit()
-        for (k in prefs.all.keys) if (hasKeys || !secret(k)) e.remove(k)
-        for (k in settings.keys()) {
-            val v = settings.getJSONObject(k)
-            when {
-                v.has("s") -> e.putString(k, v.getString("s"))
-                v.has("b") -> e.putBoolean(k, v.getBoolean("b"))
-                v.has("i") -> e.putInt(k, v.getInt("i"))
-                v.has("l") -> e.putLong(k, v.getLong("l"))
-                v.has("f") -> e.putFloat(k, v.getDouble("f").toFloat())
-                v.has("set") -> e.putStringSet(k, v.getJSONArray("set").let { a -> (0 until a.length()).map { a.getString(it) }.toSet() })
+        // The app restarts immediately after restore. Wait for the disk write on Dispatchers.IO.
+        prefs.edit(commit = true) {
+            for (k in prefs.all.keys) if (hasKeys || !secret(k)) remove(k)
+            for (k in settings.keys()) {
+                val v = settings.getJSONObject(k)
+                when {
+                    v.has("s") -> putString(k, v.getString("s"))
+                    v.has("b") -> putBoolean(k, v.getBoolean("b"))
+                    v.has("i") -> putInt(k, v.getInt("i"))
+                    v.has("l") -> putLong(k, v.getLong("l"))
+                    v.has("f") -> putFloat(k, v.getDouble("f").toFloat())
+                    v.has("set") -> putStringSet(k, v.getJSONArray("set").let { a -> (0 until a.length()).map { a.getString(it) }.toSet() })
+                }
             }
         }
-        e.commit()
         Core.request("saved_replace", "list" to (all.optJSONArray("saved") ?: JSONArray()))
         Core.request("colls_replace", "list" to (all.optJSONArray("colls") ?: JSONArray()))
     }

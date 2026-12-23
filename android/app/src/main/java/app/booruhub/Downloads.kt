@@ -1,5 +1,8 @@
 package app.booruhub
 
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.core.content.edit
+
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
 import android.content.ContentValues
@@ -139,7 +142,7 @@ object Downloads {
      * put finished files in the gallery.
      */
     @Volatile var shown = true
-    private lateinit var app: Context
+    private lateinit var app: android.app.Application
 
     /** Where a file grows while it downloads, so a pause can resume it. */
     private fun part(d: Dl) = File(app.cacheDir, "dl/${d.tempName}.part")
@@ -154,8 +157,8 @@ object Downloads {
         runCatching { Core.request(m, *args) }
     }
 
-    fun init(ctx: Context) {
-        app = ctx.applicationContext
+    fun init(application: android.app.Application) {
+        app = application
         // The queue is not kept between launches, so neither are its half-done files.
         scope.launch(queue) { File(app.cacheDir, "dl").listFiles()?.forEach { it.delete() } }
         // Finished files are remembered between launches; the queue is not.
@@ -178,7 +181,7 @@ object Downloads {
                 .put("video", it.isVideo).put("site", it.site).put("size", it.total).put("uri", it.uri ?: "").put("at", it.finishedAt)
                 .putOpt("pool", it.pool).putOpt("folder", it.folder)
         })
-        app.getSharedPreferences("downloads", Context.MODE_PRIVATE).edit().putString("done", a.toString()).apply()
+        app.getSharedPreferences("downloads", Context.MODE_PRIVATE).edit { putString("done", a.toString()) }
     }
 
     /** Queues a post's original file; false when it is already there. */
@@ -488,7 +491,7 @@ internal fun inTab(d: Dl, tab: Int) = when (tab) {
 @Composable
 fun DownloadsScreen(hub: Hub) {
     val ctx = LocalContext.current
-    var tab by remember { mutableStateOf(0) }
+    var tab by remember { mutableIntStateOf(0) }
     val list = Downloads.items
     val speed = list.filter { it.state == DlState.Running }.sumOf { it.speed }
     val counts = (0..2).map { t -> list.count { inTab(it, t) } }

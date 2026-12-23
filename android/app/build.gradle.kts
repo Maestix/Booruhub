@@ -3,29 +3,26 @@ import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 
 plugins {
     id("com.android.application")
-    id("org.jetbrains.kotlin.android")
     id("org.jetbrains.kotlin.plugin.compose")
 }
-
-// Phones are arm64; the emulator's x86_64 copy of the core (2.4 MB) goes in
-// only when asked for: `gradlew assembleRelease -Pemulator`.
-val abis = if (project.hasProperty("emulator")) listOf("arm64-v8a", "x86_64") else listOf("arm64-v8a")
 
 android {
     namespace = "app.booruhub"
     // Android 17 (API 37) is what the Pixel 7 it is made for runs.
-    compileSdkVersion("android-37.0")
+    compileSdk = 37
     // The NDK that builds the Rust core (crates/android) into libbooruhub.so.
     ndkVersion = "29.0.14206865"
 
     defaultConfig {
         applicationId = "app.booruhub"
         minSdk = 29
-        // arm64 for phones, x86_64 for the emulator.
-        ndk { abiFilters += abis }
+        ndk {
+            abiFilters += listOf("arm64-v8a", "x86_64")
+            if (project.hasProperty("arm64Only")) abiFilters.remove("x86_64")
+        }
         targetSdk = 37
-        versionCode = 34
-        versionName = "0.5.21"
+        versionCode = 35
+        versionName = "0.5.22"
     }
 
     // Release builds are signed with the key named in android/keystore.properties
@@ -61,7 +58,7 @@ android {
 
     buildFeatures { compose = true; buildConfig = true }
 
-    sourceSets["main"].jniLibs.srcDir(layout.buildDirectory.dir("generated/rust"))
+    sourceSets["main"].jniLibs.directories.add(layout.buildDirectory.dir("generated/rust").get().asFile.absolutePath)
 }
 
 kotlin { compilerOptions { jvmTarget.set(JvmTarget.JVM_17) } }
@@ -69,6 +66,7 @@ kotlin { compilerOptions { jvmTarget.set(JvmTarget.JVM_17) } }
 // The Rust core, built for the phone and the emulator before every build that
 // needs it. Gradle skips it when nothing under crates/ changed.
 val repo = rootDir.parentFile
+val abis = android.defaultConfig.ndk.abiFilters.toList()
 val rust = tasks.register<Exec>("buildRust") {
     val out = layout.buildDirectory.dir("generated/rust").get().asFile
     inputs.dir(File(repo, "crates"))
@@ -76,7 +74,7 @@ val rust = tasks.register<Exec>("buildRust") {
     inputs.property("abis", abis)
     outputs.dir(out)
     workingDir = repo
-    environment("ANDROID_NDK_HOME", android.ndkDirectory.absolutePath)
+    environment("ANDROID_NDK_HOME", androidComponents.sdkComponents.ndkDirectory.get().asFile.absolutePath)
     // A global rustc-wrapper (kache) cannot wrap the C compiler ring needs.
     environment("RUSTC_WRAPPER", "")
     commandLine(
@@ -93,17 +91,17 @@ dependencies {
     implementation("androidx.compose.ui:ui")
     implementation("androidx.compose.foundation:foundation")
     implementation("androidx.compose.material3:material3")
-    implementation("androidx.activity:activity-compose:1.11.0")
-    implementation("androidx.lifecycle:lifecycle-runtime-compose:2.9.4")
-    implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.9.4")
-    implementation("androidx.core:core-ktx:1.17.0")
+    implementation("androidx.activity:activity-compose:1.13.1")
+    implementation("androidx.lifecycle:lifecycle-runtime-compose:2.11.1")
+    implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.11.1")
+    implementation("androidx.core:core-ktx:1.20.0")
 
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
     val coil = "3.3.0"
     implementation("io.coil-kt.coil3:coil-compose:$coil")
     implementation("io.coil-kt.coil3:coil-network-okhttp:$coil")
     implementation("io.coil-kt.coil3:coil-gif:$coil")
-    val media3 = "1.8.0"
+    val media3 = "1.11.2"
     implementation("androidx.media3:media3-exoplayer:$media3")
     implementation("androidx.media3:media3-datasource-okhttp:$media3")
 }

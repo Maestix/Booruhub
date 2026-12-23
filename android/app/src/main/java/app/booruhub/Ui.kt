@@ -101,8 +101,14 @@ object Icons {
 }
 
 @Composable
-fun Ico(icon: ImageVector, tint: Color, size: Dp = 22.dp, modifier: Modifier = Modifier) =
-    Icon(icon, contentDescription = null, tint = tint, modifier = modifier.size(size))
+fun Ico(icon: ImageVector, tint: Color, size: Dp = 22.dp) =
+    Icon(icon, contentDescription = null, tint = tint, modifier = Modifier.size(size))
+
+@Composable
+fun windowHeight(): Dp {
+    val height = androidx.compose.ui.platform.LocalWindowInfo.current.containerSize.height
+    return with(androidx.compose.ui.platform.LocalDensity.current) { height.toDp() }
+}
 
 // --- surfaces ----------------------------------------------------------------------
 
@@ -214,7 +220,7 @@ fun Toggle(on: Boolean, enabled: Boolean = true, label: String? = null, onChange
     ) {
         Box(
             Modifier
-                .offset(x = knob)
+                .offset { androidx.compose.ui.unit.IntOffset(knob.roundToPx(), 0) }
                 .align(Alignment.CenterStart)
                 .size(22.dp)
                 .clip(CircleShape)

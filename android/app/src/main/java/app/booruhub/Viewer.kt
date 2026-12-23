@@ -1,5 +1,7 @@
 package app.booruhub
 
+import androidx.core.net.toUri
+
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.animation.core.Animatable
@@ -17,7 +19,6 @@ import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.unit.Velocity
-import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -37,7 +38,6 @@ import coil3.SingletonImageLoader
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
 import android.content.Intent
-import android.net.Uri
 import android.view.TextureView
 import androidx.activity.compose.BackHandler
 import androidx.annotation.OptIn
@@ -144,13 +144,13 @@ fun ViewerScreen(hub: Hub, feed: Feed, start: Int) {
     var collect by remember { mutableStateOf(false) }
     var tagFor by remember { mutableStateOf<Pair<String, String>?>(null) }
     var showNotes by remember { mutableStateOf(true) }
-    var panel by remember { mutableStateOf(0) }
+    var panel by remember { mutableIntStateOf(0) }
     // Blacklisted posts the person chose to see in this viewer.
     val revealed = remember { androidx.compose.runtime.mutableStateListOf<String>() }
     // A picture zoomed in gets the whole screen: the bar and the panel step aside.
     var zoomed by remember { mutableStateOf(false) }
     // The page whose full picture has arrived; only then is the next one fetched.
-    var loadedPage by remember { mutableStateOf(-1) }
+    var loadedPage by remember { mutableIntStateOf(-1) }
     val ctx = LocalContext.current
     val density = LocalDensity.current
 
@@ -408,7 +408,7 @@ private fun InfoPanel(
             E621.TAG_ORDER.mapNotNull { c -> byCat[c]?.let { c to it } }
         }
     }
-    val maxScroll = (LocalConfiguration.current.screenHeightDp * 0.42f).dp
+    val maxScroll = windowHeight() * 0.42f
     val fold by rememberUpdatedState(onExpanded)
     val pullToFold = remember {
         object : NestedScrollConnection {
@@ -623,7 +623,7 @@ private fun InfoPanel(
                 runCatching { ctx.startActivity(Intent.createChooser(send, null)) }
             }
             Square(Icons.External, C.N300, C.Tint) {
-                runCatching { openOutsideBooruHub(ctx, Uri.parse(p.webUrl)) }
+                runCatching { openOutsideBooruHub(ctx, p.webUrl.toUri()) }
             }
         }
     }

@@ -1,5 +1,7 @@
 package app.booruhub
 
+import androidx.core.content.edit
+
 import android.webkit.WebView
 import android.content.Context
 import android.webkit.CookieManager
@@ -50,7 +52,7 @@ object Net {
         val base = prefs.getString("ua", null)?.takeIf { prefs.getLong("uaFor", -2L) == version }
             ?: try {
                 WebSettings.getDefaultUserAgent(ctx).also {
-                    prefs.edit().putString("ua", it).putLong("uaFor", version).apply()
+                    prefs.edit { putString("ua", it).putLong("uaFor", version) }
                 }
             } catch (_: Throwable) {
                 "Mozilla/5.0 (Linux; Android) AppleWebKit/537.36 (KHTML, like Gecko) Chrome Mobile Safari/537.36"

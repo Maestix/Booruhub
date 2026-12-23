@@ -1,5 +1,7 @@
 package app.booruhub
 
+import androidx.compose.runtime.mutableIntStateOf
+
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.darkColorScheme
@@ -24,7 +26,7 @@ import androidx.compose.ui.unit.sp
  */
 object C {
     var amoled by mutableStateOf(false)
-    var accentIndex by mutableStateOf(0)
+    var accentIndex by mutableIntStateOf(0)
     val accents = listOf(Color(0xFFEE82C4), Color(0xFF76D6C3), Color(0xFF8BBCFF), Color(0xFFFFB782))
     val Bg get() = if (amoled) Color.Black else Color(0xFF140F1D)
     val Surface get() = if (amoled) Color(0xFF101012) else Color(0xFF1E1629)

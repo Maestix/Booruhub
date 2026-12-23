@@ -1,5 +1,7 @@
 package app.booruhub
 
+import androidx.compose.runtime.mutableIntStateOf
+
 import androidx.compose.foundation.horizontalScroll
 
 import androidx.compose.foundation.background
@@ -272,7 +274,7 @@ fun NotesLayer(notes: List<Note>, w: Int, h: Int, box: IntSize, lift: Float) {
     val fit = minOf(box.width.toFloat() / w, box.height.toFloat() / h)
     val left = (box.width - w * fit) / 2f
     val top = (box.height - h * fit) / 2f - lift
-    var open by remember(notes) { mutableStateOf(-1) }
+    var open by remember(notes) { mutableIntStateOf(-1) }
     val density = LocalDensity.current
     Box(Modifier.fillMaxSize()) {
         notes.forEachIndexed { i, n ->

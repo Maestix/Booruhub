@@ -1,5 +1,8 @@
 package app.booruhub
 
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.core.content.edit
+
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
@@ -125,7 +128,7 @@ class Hub(app: Application) : AndroidViewModel(app) {
     fun chooseTheme(black: Boolean = C.amoled, accent: Int = C.accentIndex) {
         C.amoled = black
         C.accentIndex = accent
-        prefs.edit().putBoolean("amoled", black).putInt("accent", accent).apply()
+        prefs.edit { putBoolean("amoled", black).putInt("accent", accent) }
     }
 
     var autoHide by mutableStateOf(prefs.getBoolean("autoHide", true))
@@ -136,12 +139,12 @@ class Hub(app: Application) : AndroidViewModel(app) {
     fun chooseAutoHide(on: Boolean) {
         autoHide = on
         feedTabs.forEach { it.barsHidden = false }
-        prefs.edit().putBoolean("autoHide", on).apply()
+        prefs.edit { putBoolean("autoHide", on) }
     }
 
     fun chooseDoubleLike(on: Boolean) {
         doubleLike = on
-        prefs.edit().putBoolean("doubleLike", on).apply()
+        prefs.edit { putBoolean("doubleLike", on) }
     }
 
     // Keep viewing history out of exported settings and saved searches.
@@ -160,18 +163,18 @@ class Hub(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             val json = withContext(Dispatchers.Default) { JSONArray(snapshot.map { it.toJson() }).toString() }
             // An intervening clear or newer view supersedes this write.
-            if (viewed === snapshot) historyStore.edit().putString("posts", json).apply()
+            if (viewed === snapshot) historyStore.edit { putString("posts", json) }
         }
     }
 
     fun chooseRecording(on: Boolean) {
         recording = on
-        historyStore.edit().putBoolean("enabled", on).apply()
+        historyStore.edit { putBoolean("enabled", on) }
     }
 
     fun clearViewed() {
         viewed = emptyList()
-        historyStore.edit().remove("posts").apply()
+        historyStore.edit { remove("posts") }
     }
 
     fun openViewed() {
@@ -240,7 +243,7 @@ class Hub(app: Application) : AndroidViewModel(app) {
 
     fun chooseSquare(on: Boolean) {
         squareTiles = on
-        prefs.edit().putBoolean("square", on).apply()
+        prefs.edit { putBoolean("square", on) }
     }
 
     /** e621's tag categories, fetched as posts are viewed (the API gives tags flat). */
@@ -336,7 +339,7 @@ class Hub(app: Application) : AndroidViewModel(app) {
     private fun moveTo(code: String) {
         site = code
         main.site = code
-        prefs.edit().putString("site", code).apply()
+        prefs.edit { putString("site", code) }
     }
 
     // Old versions kept an inactive mix alongside the single site. Only the
@@ -360,7 +363,7 @@ class Hub(app: Application) : AndroidViewModel(app) {
         moveTo(next.singleOrNull() ?: MIX)
         mixSites.clear()
         mixSites.addAll(next)
-        prefs.edit().putStringSet("mixSites", next.toSet()).apply()
+        prefs.edit { putStringSet("mixSites", next.toSet()) }
         if (main.order.startsWith(BEST) && !hasBest(site) ||
             site == Site.Konachan.code && main.order == "order:comment_bumped") main.order = "order:hot"
         main.posts.clear()
@@ -380,7 +383,7 @@ class Hub(app: Application) : AndroidViewModel(app) {
                 E621.check(s.code, u, k)
                 logins[s.code] = u to k
                 if (s == Site.Danbooru) resetFavorites(s)
-                prefs.edit().putString("login.${s.code}.user", u).putString("login.${s.code}.key", k).apply()
+                prefs.edit { putString("login.${s.code}.user", u).putString("login.${s.code}.key", k) }
                 pushLogins()
                 say("${s.title}: вы вошли")
                 reloadAll()
@@ -402,12 +405,12 @@ class Hub(app: Application) : AndroidViewModel(app) {
     fun siteLogout(s: Site) {
         logins.remove(s.code)
         if (s == Site.Danbooru) resetFavorites(s)
-        prefs.edit().remove("login.${s.code}.user").remove("login.${s.code}.key").apply()
+        prefs.edit { remove("login.${s.code}.user").remove("login.${s.code}.key") }
         pushLogins()
         if (s.keyed) {
             for (f in feedTabs) normalizeSources(f)
             site = main.site
-            prefs.edit().putStringSet("mixSites", (defaultMix().toSet() - s.code).ifEmpty { setOf("e621") }).apply()
+            prefs.edit { putStringSet("mixSites", (defaultMix().toSet() - s.code).ifEmpty { setOf("e621") }) }
             saveTabs()
         }
         reloadAll()
@@ -532,7 +535,7 @@ class Hub(app: Application) : AndroidViewModel(app) {
 
     fun sortCollections(order: CollectionSort) {
         collectionSort = order
-        prefs.edit().putString("collectionSort", order.name).apply()
+        prefs.edit { putString("collectionSort", order.name) }
     }
 
     fun toggleInColl(c: Coll, p: Post) {
@@ -680,7 +683,7 @@ class Hub(app: Application) : AndroidViewModel(app) {
     private val blocksLock = kotlinx.coroutines.sync.Mutex()
 
     private fun persistBlocks() {
-        prefs.edit().putString("blacklist", blacklist.joinToString("\n")).apply()
+        prefs.edit { putString("blacklist", blacklist.joinToString("\n")) }
         viewModelScope.launch {
             blocksLock.withLock {
                 // The rules as they are now, then every post in every feed marked again.
@@ -711,18 +714,18 @@ class Hub(app: Application) : AndroidViewModel(app) {
     fun chooseBlockHide(on: Boolean) {
         if (on == blockHide) return
         blockHide = on
-        prefs.edit().putBoolean("blockHide", on).apply()
+        prefs.edit { putBoolean("blockHide", on) }
         reloadAll()
     }
 
     fun chooseBlockInSearch(on: Boolean) {
-        blockInSearch = on; prefs.edit().putBoolean("blockInSearch", on).apply()
+        blockInSearch = on; prefs.edit { putBoolean("blockInSearch", on) }
         reloadAll()
     }
 
     fun chooseBlockSync(on: Boolean) {
         if (on && user == null) { say("Сначала войдите в e621"); return }
-        blockSync = on; prefs.edit().putBoolean("blockSync", on).apply()
+        blockSync = on; prefs.edit { putBoolean("blockSync", on) }
         if (on) syncBlacklist(loud = true)
     }
 
@@ -787,8 +790,8 @@ class Hub(app: Application) : AndroidViewModel(app) {
             }
             showSaved(s)
             showColls(c)
-            prefs.edit().remove("saved").remove("colls").apply()
-            app.getSharedPreferences("collections", Context.MODE_PRIVATE).edit().clear().apply()
+            prefs.edit { remove("saved").remove("colls") }
+            app.getSharedPreferences("collections", Context.MODE_PRIVATE).edit { clear() }
             if (prefs.getBoolean("blockSync", false) && user != null) syncBlacklist(loud = false)
         }
     }
@@ -829,7 +832,7 @@ class Hub(app: Application) : AndroidViewModel(app) {
     private fun saveTabs() {
         val arr = JSONArray()
         for (f in feedTabs) arr.put(JSONObject().put("tags", f.tags).put("site", f.site).put("order", f.order).put("mix", JSONArray(f.mix.toList())))
-        prefs.edit().putString("tabs", arr.toString()).putInt("tabIndex", feedTabs.indexOfFirst { it === main }.coerceAtLeast(0)).putString("site", main.site).apply()
+        prefs.edit { putString("tabs", arr.toString()).putInt("tabIndex", feedTabs.indexOfFirst { it === main }.coerceAtLeast(0)).putString("site", main.site) }
     }
 
     /** Shows another tab; back's history belongs to the tab it was made in, so it goes. */
@@ -871,7 +874,7 @@ class Hub(app: Application) : AndroidViewModel(app) {
 
     fun chooseNotify(on: Boolean) {
         notify = on
-        prefs.edit().putBoolean("notify", on).apply()
+        prefs.edit { putBoolean("notify", on) }
         Watch.schedule(getApplication(), on)
         say(if (on) "Проверка раз в час — по запросам со слежкой" else "Уведомления выключены")
     }
@@ -915,10 +918,10 @@ class Hub(app: Application) : AndroidViewModel(app) {
 
     fun choosePanelOpen(on: Boolean) {
         panelOpen = on
-        prefs.edit().putBoolean("panelOpen", on).apply()
+        prefs.edit { putBoolean("panelOpen", on) }
     }
 
-    var columns by mutableStateOf(prefs.getInt("columns", 3))
+    var columns by mutableIntStateOf(prefs.getInt("columns", 3))
         private set
 
     // --- updates from GitHub (Updates.kt) -------------------------------------------
@@ -934,7 +937,7 @@ class Hub(app: Application) : AndroidViewModel(app) {
 
     fun chooseUpdateMode(m: UpdateMode) {
         updateMode = m
-        prefs.edit().putString("updateMode", m.key).apply()
+        prefs.edit { putString("updateMode", m.key) }
         if (m == UpdateMode.Off) { updateJob?.cancel(); if (update !is UpdateState.Ready) update = null }
     }
 
@@ -952,7 +955,7 @@ class Hub(app: Application) : AndroidViewModel(app) {
         updateJob = viewModelScope.launch {
             try {
                 val r = Updates.latest()
-                prefs.edit().putLong("updateChecked", now).apply()
+                prefs.edit { putLong("updateChecked", now) }
                 when {
                     r == null -> { update = null; if (manual) say("У вас последняя версия ${BuildConfig.VERSION_NAME}") }
                     !manual && prefs.getString("updateSkip", null) == r.version -> update = null
@@ -1004,24 +1007,24 @@ class Hub(app: Application) : AndroidViewModel(app) {
     /** Not this version: automatic checks keep quiet about it. */
     fun skipUpdate() {
         val r = update?.release ?: return
-        prefs.edit().putString("updateSkip", r.version).apply()
+        prefs.edit { putString("updateSkip", r.version) }
         updateJob?.cancel()
         update = null
         updateOpen = false
     }
 
     /** How far a tap on a video's side jumps, in seconds: 5, 10 or 15. */
-    var seekStep by mutableStateOf(prefs.getInt("seekStep", 10))
+    var seekStep by mutableIntStateOf(prefs.getInt("seekStep", 10))
         private set
 
     fun chooseSeekStep(s: Int) {
         seekStep = s
-        prefs.edit().putInt("seekStep", s).apply()
+        prefs.edit { putInt("seekStep", s) }
     }
 
     fun chooseColumns(n: Int) {
         columns = n
-        prefs.edit().putInt("columns", n).apply()
+        prefs.edit { putInt("columns", n) }
     }
 
     fun load(feed: Feed, reset: Boolean, afterChallenge: Boolean = false) {
@@ -1261,7 +1264,7 @@ class Hub(app: Application) : AndroidViewModel(app) {
     private val history = ArrayDeque<Spot>()
 
     /** How many searches back can undo; the back gesture walks them before it leaves the app. */
-    var backDepth by mutableStateOf(0)
+    var backDepth by mutableIntStateOf(0)
         private set
 
     /** The viewer's page now; it moves with every swipe, [viewer] keeps where it opened. */
@@ -1366,7 +1369,7 @@ class Hub(app: Application) : AndroidViewModel(app) {
         if (t.isNotBlank()) {
             recent.remove(t); recent.add(0, t)
             while (recent.size > 20) recent.removeAt(recent.lastIndex)
-            prefs.edit().putString("recent", recent.joinToString("\n")).apply()
+            prefs.edit { putString("recent", recent.joinToString("\n")) }
         }
         viewer = null
         under.clear()
@@ -1376,7 +1379,7 @@ class Hub(app: Application) : AndroidViewModel(app) {
     }
 
     fun forgetRecent() {
-        recent.clear(); prefs.edit().remove("recent").apply()
+        recent.clear(); prefs.edit { remove("recent") }
     }
 
     private var linkWaitingForKey: BooruLink? = null
@@ -1572,7 +1575,7 @@ class Hub(app: Application) : AndroidViewModel(app) {
     fun chooseRatings(next: Set<String>) {
         if (next.isEmpty()) return
         ratings = next
-        prefs.edit().putStringSet("ratings", next).apply()
+        prefs.edit { putStringSet("ratings", next) }
         reloadAll()
     }
 
@@ -1589,7 +1592,7 @@ class Hub(app: Application) : AndroidViewModel(app) {
 
     fun toggleOriginal(on: Boolean) {
         original = on
-        prefs.edit().putBoolean("original", on).apply()
+        prefs.edit { putBoolean("original", on) }
     }
 
     // --- account ----------------------------------------------------------------
@@ -1611,7 +1614,7 @@ class Hub(app: Application) : AndroidViewModel(app) {
             try {
                 E621.check("e621", u, k)
                 E621.auth(u, k)
-                prefs.edit().putString("user", u).putString("key", k).apply()
+                prefs.edit { putString("user", u).putString("key", k) }
                 user = u
                 resetFavorites(Site.E621)
                 draftKey = ""
@@ -1632,7 +1635,7 @@ class Hub(app: Application) : AndroidViewModel(app) {
 
     fun logout() {
         E621.auth(null, null)
-        prefs.edit().remove("user").remove("key").apply()
+        prefs.edit { remove("user").remove("key") }
         forgetSiteSession(E621.BASE)
         user = null
         resetFavorites(Site.E621)
@@ -1732,7 +1735,7 @@ class Hub(app: Application) : AndroidViewModel(app) {
 
     fun chooseFavSite(code: String) {
         favSite = code
-        prefs.edit().putString("favSite", code).apply()
+        prefs.edit { putString("favSite", code) }
     }
 
     private val likeFeeds = HashMap<String, Feed>()
@@ -1762,7 +1765,7 @@ class Hub(app: Application) : AndroidViewModel(app) {
         }
         for ((code, f) in likeFeeds) refill(f, likes.filter { it.site == code })
         val all = JSONArray(likes.map { it.toJson() })
-        prefs.edit().putString("likes", all.toString()).apply()
+        prefs.edit { putString("likes", all.toString()) }
     }
 
     /** Votes being sent, by post: a second tap waits for the first answer. */

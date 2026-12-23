@@ -1,5 +1,7 @@
 package app.booruhub
 
+import androidx.core.net.toUri
+
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -272,7 +274,7 @@ private fun SettingsContent(hub: Hub, section: SettingsSection?, query: String, 
                 if (granted) hub.chooseNotify(true) else hub.say("Без разрешения уведомлений не будет")
             }
             ToggleRow("Новые посты по запросам", hub.notify, hairline = false) { on ->
-                if (on && !Watch.allowed(ctx) && android.os.Build.VERSION.SDK_INT >= 33) ask.launch(android.Manifest.permission.POST_NOTIFICATIONS)
+                if (on && !Watch.allowed(ctx)) ask.launch(android.Manifest.permission.POST_NOTIFICATIONS)
                 else hub.chooseNotify(on)
             }
             Text(
@@ -351,7 +353,7 @@ private fun SettingsContent(hub: Hub, section: SettingsSection?, query: String, 
                 } else {
                     android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS
                 }
-                val settings = android.content.Intent(action, android.net.Uri.parse("package:${ctx.packageName}"))
+                val settings = android.content.Intent(action, "package:${ctx.packageName}".toUri())
                 runCatching { ctx.startActivity(settings) }.onFailure { hub.say("Не удалось открыть настройки Android") }
             }
             Text(
@@ -372,7 +374,7 @@ private fun SettingsContent(hub: Hub, section: SettingsSection?, query: String, 
             SettingRow("Автор", "Maestix", valueColor = C.Violet300)
             SettingRow("Лицензия", "GPL-3.0", valueColor = C.Violet300)
             SettingRow("Исходный код", "GitHub", valueColor = C.Violet300) {
-                runCatching { ctx.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse("https://github.com/Maestix/Booruhub"))) }
+                runCatching { ctx.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, "https://github.com/Maestix/Booruhub".toUri())) }
             }
         }
 

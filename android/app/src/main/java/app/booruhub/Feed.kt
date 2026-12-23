@@ -557,7 +557,7 @@ private fun TabsSheet(hub: Hub, onClose: () -> Unit) {
         }
         // Short of the status bar, so the list scrolls inside the sheet
         // instead of the sheet reaching the top.
-        val most = (androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp * 0.85f).dp
+        val most = windowHeight() * 0.85f
         Column(
             Modifier
                 .fillMaxWidth()
