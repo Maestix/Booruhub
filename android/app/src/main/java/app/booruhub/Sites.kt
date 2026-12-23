@@ -157,13 +157,14 @@ fun SourcesSheet(hub: Hub, onClose: () -> Unit) {
         ) {
             Text("Источники", style = T.card.copy(fontSize = 18.sp), modifier = Modifier.padding(start = 4.dp))
             Text(
-                "Нажмите на источник — откроется его лента. Переключатели собирают смешанную.",
+                "Нажмите на название, чтобы оставить только этот источник. Переключатели сразу меняют состав ленты.",
                 style = T.small.copy(fontSize = 12.sp, color = C.N500),
                 modifier = Modifier.padding(start = 4.dp, bottom = 8.dp),
             )
             val shape = RoundedCornerShape(14.dp)
+            val selected = hub.activeSources
             for (s in Site.entries) {
-                val on = hub.site == s.code
+                val on = s.code in selected
                 val ready = hub.ready(s)
                 Row(
                     Modifier
@@ -171,44 +172,48 @@ fun SourcesSheet(hub: Hub, onClose: () -> Unit) {
                         .clip(shape)
                         .background(Color(0xFF171320))
                         .border(1.dp, if (on) C.Violet.copy(alpha = 0.7f) else Color(0x0DFFFFFF), shape)
-                        .clickable {
+                        .padding(end = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Row(
+                        Modifier.weight(1f).clickable {
                             onClose()
                             if (ready) hub.chooseSite(s.code) else hub.needKey(s)
+                        }.padding(horizontal = 13.dp, vertical = 11.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(13.dp),
+                    ) {
+                        Box(
+                            Modifier.size(36.dp).clip(RoundedCornerShape(11.dp)).background(s.color),
+                            contentAlignment = Alignment.Center,
+                        ) { Text(s.short, style = T.mono.copy(fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = Color(0xFF0D0B12))) }
+                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(s.title, style = T.body.copy(fontSize = 14.sp, fontWeight = FontWeight.SemiBold))
+                            Text(hub.siteStatus(s), style = T.mono.copy(fontSize = 11.sp, color = if (ready) C.N500 else C.Amber), maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
-                        .padding(horizontal = 13.dp, vertical = 11.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(13.dp),
-                ) {
-                    Box(
-                        Modifier.size(36.dp).clip(RoundedCornerShape(11.dp)).background(s.color),
-                        contentAlignment = Alignment.Center,
-                    ) { Text(s.short, style = T.mono.copy(fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = Color(0xFF0D0B12))) }
-                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Text(s.title, style = T.body.copy(fontSize = 14.sp, fontWeight = FontWeight.SemiBold))
-                        Text(hub.siteStatus(s), style = T.mono.copy(fontSize = 11.sp, color = if (ready) C.N500 else C.Amber), maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
-                    Toggle(s.code in hub.mixSites) { hub.toggleMix(s, it) }
+                    Toggle(on, enabled = !on || selected.size > 1, label = s.title) {
+                        if (!ready) onClose()
+                        hub.toggleMix(s, it)
+                    }
                 }
             }
-            val names = hub.mixSites.map { Site.of(it).title }
+            val names = selected.map { Site.of(it).title }
             Row(
                 Modifier
                     .padding(top = 8.dp)
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(18.dp))
                     .background(Color(0xFF7C5CFF))
-                    .clickable {
-                        if (hub.mixSites.size < 2) hub.say("Отметьте хотя бы два источника")
-                        else { onClose(); hub.chooseSite(MIX) }
-                    }
+                    .clickable(onClick = onClose)
                     .padding(horizontal = 16.dp, vertical = 13.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Text("Собрать смешанную ленту", style = T.body.copy(fontSize = 15.sp, fontWeight = FontWeight.Bold, color = Color.White))
+                    Text("Готово", style = T.body.copy(fontSize = 15.sp, fontWeight = FontWeight.Bold, color = Color.White))
                     Text(
-                        names.joinToString(" · ").ifEmpty { "ничего не отмечено" },
+                        names.joinToString(" · "),
                         style = T.mono.copy(fontSize = 11.sp, color = Color.White.copy(alpha = 0.7f)),
                         maxLines = 1, overflow = TextOverflow.Ellipsis,
                     )

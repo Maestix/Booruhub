@@ -1,5 +1,9 @@
 package app.booruhub
 
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.LocalIndication
@@ -193,7 +197,7 @@ fun Chip(text: String, on: Boolean, color: Color = C.Violet, onClick: () -> Unit
 }
 
 @Composable
-fun Toggle(on: Boolean, onChange: (Boolean) -> Unit) {
+fun Toggle(on: Boolean, enabled: Boolean = true, label: String? = null, onChange: (Boolean) -> Unit) {
     // One switch for the whole app: a solid violet track and a white knob when
     // on, so the state reads at a glance; a muted track and a grey knob when off.
     val knob by animateDpAsState(if (on) 22.dp else 4.dp, spring(dampingRatio = 0.7f), label = "knob")
@@ -205,7 +209,8 @@ fun Toggle(on: Boolean, onChange: (Boolean) -> Unit) {
             .height(30.dp)
             .clip(RoundedCornerShape(15.dp))
             .background(track)
-            .clickable(role = Role.Switch) { onChange(!on) },
+            .semantics { if (label != null) contentDescription = label }
+            .toggleable(on, enabled = enabled, role = Role.Switch, onValueChange = onChange),
     ) {
         Box(
             Modifier

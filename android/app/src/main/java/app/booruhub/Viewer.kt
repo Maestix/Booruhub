@@ -195,7 +195,7 @@ fun ViewerScreen(hub: Hub, feed: Feed, start: Int) {
     // Two posts ahead, so a quick double swipe lands on a loaded one too; a
     // video's first megabytes go to the video cache, so it starts at once.
     // With battery saver on, only the next picture, and no video.
-    LaunchedEffect(pager.currentPage, loadedPage) {
+    LaunchedEffect(pager.currentPage, loadedPage, hub.original, minOf(feed.posts.size - pager.currentPage, 3)) {
         if (loadedPage != pager.currentPage) return@LaunchedEffect
         val saver = saving(ctx)
         val ahead = (1..if (saver) 1 else 2).mapNotNull { feed.posts.getOrNull(pager.currentPage + it) }

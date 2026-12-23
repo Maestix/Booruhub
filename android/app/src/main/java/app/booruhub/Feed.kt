@@ -94,34 +94,38 @@ fun FeedScreen(
 ) {
     LaunchedEffect(feed, feed.tags) {
         // A kept page from the last launch is on show: the fresh one is asked at once.
-        if ((feed.posts.isEmpty() || feed.kept) && !feed.loading && feed.error == null) hub.load(feed, reset = true)
+        if ((feed.posts.isEmpty() || feed.kept) && !feed.end && !feed.loading && feed.error == null && !feed.moreHidden) {
+            hub.load(feed, reset = true)
+        }
     }
     // Thumbnails a couple of screens below the last one shown go to the disk
     // cache ahead, so a quick scroll finds them there instead of grey tiles.
     // With battery saver on, less than half a screen's worth.
     val ctx = androidx.compose.ui.platform.LocalContext.current
     LaunchedEffect(feed, hub.columns) {
-        val asked = HashSet<String>()
-        val jobs = ArrayDeque<coil3.request.Disposable>()
+        val jobs = linkedMapOf<String, coil3.request.Disposable>()
         val ahead = hub.columns * if (saving(ctx)) 3 else 8
+        val loader = coil3.SingletonImageLoader.get(ctx)
         try {
-            androidx.compose.runtime.snapshotFlow { feed.grid.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1 }
-                .collect { last ->
-                    if (last < 0) return@collect
-                    for (i in last + 1..last + ahead) {
-                        val p = feed.posts.getOrNull(i) ?: break
-                        // A blacklisted post is shown blurred from its own request, if at all.
-                        if (!asked.add(p.key) || (!feed.local && hub.isBlocked(p))) continue
-                        val url = p.thumbUrl ?: continue
-                        jobs.addLast(coil3.SingletonImageLoader.get(ctx).enqueue(
-                            ImageRequest.Builder(ctx).data(url).memoryCachePolicy(coil3.request.CachePolicy.DISABLED).size(96).build(),
-                        ))
-                        // Ones scrolled far past stop, if still going.
-                        while (jobs.size > ahead * 2) jobs.removeFirst().dispose()
-                    }
+            androidx.compose.runtime.snapshotFlow {
+                val last = feed.grid.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1
+                last to feed.posts.size
+            }.collect { (last, _) ->
+                if (last < 0) return@collect
+                for (i in last + 1..last + ahead) {
+                    val p = feed.posts.getOrNull(i) ?: break
+                    if (!feed.local && hub.isBlocked(p)) continue
+                    val url = p.thumbUrl ?: continue
+                    if (url in jobs) continue
+                    jobs[url] = loader.enqueue(
+                        ImageRequest.Builder(ctx).data(url).memoryCachePolicy(coil3.request.CachePolicy.DISABLED).size(96).build(),
+                    )
+                    // Bound both active requests and deduplication keys on long feeds.
+                    if (jobs.size > ahead * 2) jobs.remove(jobs.keys.first())?.dispose()
                 }
+            }
         } finally {
-            jobs.forEach { it.dispose() }
+            jobs.values.forEach { it.dispose() }
         }
     }
     val hideable = title == null && hub.autoHide && !hub.picking
@@ -215,18 +219,22 @@ private fun Modifier.pickByDrag(hub: Hub, feed: Feed): Modifier = pointerInput(f
         val before = hub.picked.keys.toSet()
         val adding = feed.posts[start].key !in hub.picked
         hub.togglePick(feed.posts[start])
+        var previous = start
         while (true) {
             val e = awaitPointerEvent(PointerEventPass.Initial)
             val c = e.changes.firstOrNull { it.id == down.id } ?: break
             e.changes.forEach { it.consume() }
             if (!c.pressed) break
             val i = at(c.position) ?: continue
+            if (i == previous) continue
             val range = minOf(start, i)..maxOf(start, i)
-            for ((j, p) in feed.posts.withIndex()) {
+            for (j in changedTiles(previous, i)) {
+                val p = feed.posts.getOrNull(j) ?: continue
                 val want = if (j in range) adding else p.key in before
                 if (want && p.key !in hub.picked) hub.picked[p.key] = p
                 if (!want && p.key in hub.picked) hub.picked.remove(p.key)
             }
+            previous = i
         }
     }
 }
@@ -243,8 +251,10 @@ private fun PickHeader(hub: Hub, feed: Feed) {
         val n = hub.picked.size
         Text("Выбрано $n", style = T.title.copy(fontSize = 19.sp), modifier = Modifier.weight(1f))
         // What the grid shows: hidden posts are not picked, nor counted.
-        val shown = feed.posts.filter { !it.blocked || !hub.blockHide }
-        val all = shown.isNotEmpty() && shown.all { it.key in hub.picked }
+        val shown = remember(feed.posts.toList(), hub.blockHide) {
+            feed.posts.filter { !it.blocked || !hub.blockHide }
+        }
+        val all = shown.isNotEmpty() && n >= shown.size && shown.all { it.key in hub.picked }
         Box(
             Modifier.clip(S.pill).background(C.Violet.copy(alpha = 0.18f)).clickable { hub.pickAll(feed) }.padding(horizontal = 12.dp, vertical = 7.dp),
         ) { Text(if (all) "Снять все" else "Все ${shown.size}", style = T.small.copy(color = C.Violet300, fontWeight = FontWeight.SemiBold, fontSize = 12.5.sp)) }
@@ -406,7 +416,7 @@ fun Thumb(
         val url = p.thumbUrl
         if (url != null) {
             AsyncImage(
-                model = maybeBlurred(ctx, url, blurred),
+                model = remember(ctx, url, blurred) { maybeBlurred(ctx, url, blurred) },
                 contentDescription = null,
                 contentScale = ContentScale.Crop,
                 // A blacklisted post, when shown at all, is blurred past recognition.
@@ -495,17 +505,24 @@ private fun Footer(hub: Hub, feed: Feed, empty: String) {
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                Text("Не загрузилось", style = T.card)
+                Text(if (feed.posts.isEmpty() || feed.stale) "Не удалось загрузить посты" else "Не удалось загрузить следующую страницу",
+                    style = T.card, textAlign = TextAlign.Center)
                 Text(feed.error.orEmpty(), style = T.small, textAlign = TextAlign.Center)
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                androidx.compose.foundation.layout.FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
                     GhostButton("Ещё раз", { hub.load(feed, reset = false) }, icon = Icons.Refresh)
                     // The check of the site that asked for one.
-                    (feed.cfSite ?: "e621".takeIf { feed.site == "e621" })?.let { cf ->
+                    feed.cfSite?.let { cf ->
                         GhostButton("Cloudflare", { hub.openCloudflare(cf) }, color = C.Violet, icon = Icons.Shield)
                     }
                 }
             }
-            feed.moreHidden -> GhostButton("Искать дальше", { hub.load(feed, reset = false) }, icon = Icons.Refresh)
+            feed.moreHidden -> Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text("На последних страницах нет новых постов", style = T.small, textAlign = TextAlign.Center)
+                GhostButton("Искать дальше", { hub.load(feed, reset = false) }, icon = Icons.Refresh)
+            }
             feed.end && feed.posts.isEmpty() -> Text(empty, style = T.small, textAlign = TextAlign.Center, modifier = Modifier.padding(horizontal = 32.dp))
             feed.end -> Text("Это всё ✿", style = T.tiny)
         }

@@ -46,7 +46,7 @@ data class Post(
     val source: Site get() = Site.of(site)
 
     /** Unique across sites, for lists and collections. */
-    val key: String get() = "$site:$id"
+    val key: String = "$site:$id"
 
     /** Unique across sites as a number, for the download queue. */
     val uid: Long get() = (source.ordinal.toLong() shl 40) or id

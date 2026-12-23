@@ -398,15 +398,17 @@ private fun SettingRow(
     onClick: (() -> Unit)? = null,
 ) {
     if (hairline) Hairline()
-    Row(
+    androidx.compose.foundation.layout.FlowRow(
         Modifier
             .fillMaxWidth()
             .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
             .padding(horizontal = 14.dp, vertical = 14.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        itemVerticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalArrangement = Arrangement.spacedBy(5.dp),
     ) {
-        Text(label, style = T.body.copy(fontSize = 14.sp, color = labelColor), modifier = Modifier.weight(1f))
+        Text(label, style = T.body.copy(fontSize = 14.sp, color = labelColor),
+            modifier = if (value.isEmpty()) Modifier else Modifier.padding(end = 12.dp))
         if (value.isNotEmpty()) Text(value, style = T.mono.copy(fontSize = 12.sp, color = valueColor))
     }
 }
@@ -423,7 +425,7 @@ private fun ToggleRow(label: String, on: Boolean, hairline: Boolean = true, onCh
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         Text(label, style = T.body.copy(fontSize = 14.sp), modifier = Modifier.weight(1f))
-        Toggle(on, onChange)
+        Toggle(on, onChange = onChange)
     }
 }
 
