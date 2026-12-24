@@ -155,7 +155,7 @@ fun FeedScreen(
                 Column {
                     Header(hub, feed, title, note, onBack)
                     top?.invoke()
-                    if (title == null) SortTabs(hub, feed)
+                    if (title == null && feed.artistName == null) SortTabs(hub, feed)
                     if (title == null && feed.order.startsWith(BEST) && feed.tags.isBlank() && hasBest(feed.site)) BestScales(hub, feed)
                 }
             }
@@ -642,21 +642,21 @@ fun SignInFirst(hub: Hub) {
 
 
 @Composable
-fun ArtistScreen(hub: Hub, artist: Page.Artist) {
+fun ArtistScreen(hub: Hub, artist: ArtistTab) {
     val feed = artist.feed
     val subscription = hub.saved.firstOrNull {
-        it.query == artist.name && it.site == feed.site && it.sites.toSet() == feed.mix.toSet()
+        it.query == artist.name && it.site == feed.site && (feed.site != MIX || it.sites.toSet() == feed.mix.toSet())
     }
     val sources = if (feed.site == MIX) feed.mix.joinToString(" · ") { Site.of(it).title } else Site.of(feed.site).title
-    FeedScreen(hub, feed, "Работ пока нет", title = artist.name, note = "Художник", onBack = { hub.page = null }) {
+    FeedScreen(hub, feed, "Работ пока нет") {
         Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp), verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             Box(Modifier.size(42.dp).clip(S.pill).background(C.Glow), contentAlignment = Alignment.Center) {
                 Text(artist.name.take(1).uppercase(), style = T.title.copy(color = C.Bg))
             }
             Column(Modifier.weight(1f)) {
-                Text("Загружено · ${feed.posts.size}", style = T.body)
-                Text(sources, style = T.tiny, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                Text(artist.name.replace('_', ' '), style = T.body, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text("${feed.posts.size} · $sources", style = T.tiny, maxLines = 2, overflow = TextOverflow.Ellipsis)
             }
             GhostButton(if (subscription?.watch == true) "Отписаться" else "Подписаться", {
                 if (subscription == null) hub.followArtist(artist) else hub.watchSaved(subscription, !subscription.watch)
@@ -673,6 +673,7 @@ fun ArtistScreen(hub: Hub, artist: Page.Artist) {
                     if (!selected) {
                         feed.tags = tags
                         feed.order = order
+                        if (feed === hub.main) hub.syncQuery()
                         hub.load(feed, reset = true)
                     }
                 }

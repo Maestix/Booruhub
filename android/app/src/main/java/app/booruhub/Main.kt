@@ -189,7 +189,11 @@ fun App(hub: Hub) {
                             (slideOutHorizontally(tween(240)) { -d * it / 3 } + fadeOut(tween(160)))
                     },
                     label = "feedTab",
-                ) { f -> FeedScreen(hub, f, empty = "Ничего не нашлось") }
+                ) { f ->
+                    val artist = f.artistName
+                    if (artist == null) FeedScreen(hub, f, empty = "Ничего не нашлось")
+                    else ArtistScreen(hub, ArtistTab(artist, f))
+                }
                 Tab.Search -> SearchScreen(hub)
                 Tab.Downloads -> DownloadsScreen(hub)
                 Tab.Library -> CollectionsScreen(hub)
@@ -221,7 +225,6 @@ fun App(hub: Hub) {
                     Page.Saved -> SavedScreen(hub)
                     Page.Blacklist -> BlacklistScreen(hub)
                     Page.Favorites -> FavoritesScreen(hub)
-                    is Page.Artist -> ArtistScreen(hub, page)
                     is Page.Posts -> FeedScreen(
                         hub, page.feed, empty = page.empty, title = page.title, note = page.note,
                         onBack = { hub.page = null },

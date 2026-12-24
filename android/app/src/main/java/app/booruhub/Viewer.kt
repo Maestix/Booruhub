@@ -493,7 +493,11 @@ private fun InfoPanel(
                             Modifier
                                 .clip(S.pill)
                                 .border(1.dp, C.Violet.copy(alpha = 0.5f), S.pill)
-                                .clickable { hub.searchTag(p.site, artist, "artist") }
+                                .combinedClickable(
+                                    onClick = { hub.searchTag(p.site, artist, "artist") },
+                                    onLongClickLabel = "Открыть в фоне",
+                                    onLongClick = { hub.searchTag(p.site, artist, "artist", TagTarget.Background) },
+                                )
                                 .padding(horizontal = 12.dp, vertical = 6.dp),
                         ) { Text("Все работы", style = T.small.copy(color = C.Violet300, fontWeight = FontWeight.SemiBold, fontSize = 12.sp)) }
                     }
@@ -553,7 +557,7 @@ private fun InfoPanel(
                                         // A tap searches it; a long press says what it means.
                                         .combinedClickable(
                                             onLongClick = { onTag(t, cat.ifEmpty { hub.cat(p, t)?.let(::tagCategory).orEmpty() }) },
-                                            onClick = { hub.searchTag(p.site, t, cat) },
+                                            onClick = { hub.searchTag(p.site, t, cat.ifEmpty { hub.cat(p, t)?.let(::tagCategory).orEmpty() }) },
                                         )
                                         .padding(horizontal = 11.dp, vertical = 6.dp),
                                 ) {

@@ -224,6 +224,10 @@ fun TagSheet(hub: Hub, site: String, tag: String, category: String, onClose: () 
             SheetAction("+ к запросу", C.Sky, Modifier.weight(1f)) { onClose(); hub.search("$base $tag", on = site, keepMix = true) }
             SheetAction("− исключить", C.Bad, Modifier.weight(1f)) { onClose(); hub.search("$base -$tag", on = site, keepMix = true) }
         }
+        SheetAction("Открыть в фоне", C.Sky, Modifier.fillMaxWidth()) {
+            onClose()
+            hub.searchTag(site, tag, category, TagTarget.Background)
+        }
         when {
             error != null -> Text(error, style = T.small.copy(color = C.N500))
             wiki == null -> Box(Modifier.fillMaxWidth().padding(vertical = 18.dp), contentAlignment = Alignment.Center) {
@@ -234,8 +238,8 @@ fun TagSheet(hub: Hub, site: String, tag: String, category: String, onClose: () 
                     wiki.body.ifBlank { "Описания в вики нет." },
                     style = T.small.copy(fontSize = 13.5.sp, color = C.Text.copy(alpha = if (wiki.body.isBlank()) 0.5f else 0.88f)),
                 )
-                TagCloud("В ТЕКСТЕ", wiki.links.take(16)) { onClose(); hub.search(it, on = site, keepMix = true) }
-                TagCloud("ЧАСТО ВМЕСТЕ", wiki.related.take(20)) { onClose(); hub.search(it, on = site, keepMix = true) }
+                TagCloud("В ТЕКСТЕ", wiki.links.take(16)) { onClose(); hub.searchTag(site, it, "") }
+                TagCloud("ЧАСТО ВМЕСТЕ", wiki.related.take(20)) { onClose(); hub.searchTag(site, it, "") }
             }
         }
         GhostButton("В чёрный список", { hub.addBlock(tag); hub.say("«${tag.replace('_', ' ')}» в чёрном списке"); onClose() }, color = C.Bad)

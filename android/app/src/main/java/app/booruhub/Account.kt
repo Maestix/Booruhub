@@ -63,7 +63,7 @@ enum class SettingsSection(val title: String, val hint: String, val icon: androi
             Accounts -> Site.entries.joinToString(" ") { it.title } + " логин пароль выход"
             Appearance -> "форма плиток amoled амолед чёрный фон акцент скрывать панели при прокрутке колонки столбцов в ленте лента"
             Filters -> "safe questionable explicit блокировка лента рейтинг"
-            Media -> "лайк избранное двойной тап фото зум масштаб перемотка двойным тапом"
+            Media -> "переходы по тегам теги художники вкладки новая вкладка в фоне лайк избранное двойной тап фото зум масштаб перемотка двойным тапом"
             Links -> "ссылки браузер chrome хром по умолчанию открыть ссылку"
             Alerts -> "подписки слежение"
             Storage -> "файл импорт экспорт бэкап сохранить восстановить очистить историю кеш изображений хранить последние 100 постов"
@@ -227,6 +227,12 @@ private fun SettingsContent(hub: Hub, section: SettingsSection?, query: String, 
         }
         if (section == SettingsSection.Media) Group("ПРОСМОТР") {
             ToggleRow("Оригиналы в просмотре", hub.original, hairline = false) { hub.toggleOriginal(it) }
+            SettingRow("Теги и художники", hub.tagTarget.title, C.Violet300) {
+                val modes = TagTarget.entries
+                hub.chooseTagTarget(modes[(hub.tagTarget.ordinal + 1) % modes.size])
+            }
+            Text("Удерживайте тег, чтобы посмотреть описание или открыть его в фоне.", style = T.small,
+                modifier = Modifier.padding(start = 14.dp, end = 14.dp, bottom = 12.dp))
             SettingRow("Перемотка двойным тапом", "${hub.seekStep} с", valueColor = C.Violet300) {
                 hub.chooseSeekStep(when (hub.seekStep) { 5 -> 10; 10 -> 15; else -> 5 })
             }

@@ -32,15 +32,17 @@ sealed interface Page {
     data object Favorites : Page
     data class Collection(val id: Long) : Page
     /** A pool's posts in reading order, or a post's family. */
-    class Artist(val name: String, val feed: Feed) : Page
     class Posts(
         val title: String, val note: String, val feed: Feed,
         val empty: String = "Пусто", val pool: Pool? = null,
     ) : Page
 }
 
+class ArtistTab(val name: String, val feed: Feed)
+
 /** A list of posts for one query, paged as the person scrolls. */
 class Feed(tags: String = "") {
+    var artistName by mutableStateOf<String?>(null)
     var tags by mutableStateOf(tags)
     val posts = mutableStateListOf<Post>()
     var loading by mutableStateOf(false)
@@ -259,20 +261,61 @@ class Hub(app: Application) : AndroidViewModel(app) {
         tagCats[catKey(site, tag)] = 1
     }
 
-    fun searchTag(site: String, tag: String, category: String) {
-        if (category == "artist") {
-            rememberArtist(site, tag)
-            val feed = Feed(tag)
-            feed.order = ""
-            feed.site = if (this.site == MIX) MIX else site
-            if (feed.site == MIX) feed.mix.addAll(mixSites.toList().ifEmpty { defaultMix() })
-            viewer = null
-            under.clear()
-            page = Page.Artist(tag, feed)
-            load(feed, reset = true)
+    var tagTarget by mutableStateOf(TagTarget.entries.firstOrNull { it.name == prefs.getString("tagTarget", null) } ?: TagTarget.New)
+        private set
+
+    fun chooseTagTarget(target: TagTarget) {
+        tagTarget = target
+        prefs.edit { putString("tagTarget", target.name) }
+    }
+
+    private fun Feed.tagQuery() = TagQuery(tags, if (site == MIX) mix.toSet() else setOf(site), artistName != null)
+
+    fun searchTag(site: String, tag: String, category: String, target: TagTarget = tagTarget) {
+        val artist = category == "artist"
+        if (artist) rememberArtist(site, tag)
+        val source = if (this.site == MIX) MIX else site
+        val sites = if (source == MIX) mixSites.toList() else listOf(source)
+        if (target == TagTarget.Current) {
+            search(tag, on = site, keepMix = true)
+            if (artist) {
+                main.artistName = tag
+                saveTabs()
+            }
             return
         }
-        search(tag, on = site, keepMix = true)
+        val query = TagQuery(tag, sites.toSet(), artist)
+        val existing = feedTabs.firstOrNull { it.tagQuery() == query }
+        if (existing === main) {
+            if (target == TagTarget.Background) say("Уже открыто в текущей вкладке")
+            else {
+                viewer?.let { closeViewer(it.first, viewerPage) }
+                viewer = null
+                under.clear()
+                page = null
+                tab = Tab.Feed
+            }
+            return
+        }
+        val next = existing ?: Feed(tag).apply {
+            this.site = source
+            mix.addAll(sites)
+            artistName = tag.takeIf { artist }
+            order = if (artist) "" else searchOrder(main.order, tag) { tagCats[catKey(site, it)] == 1 }
+        }.also { feedTabs.add(feedTabs.indexOf(main) + 1, it) }
+        rememberQuery(tag)
+        if (target == TagTarget.Background) {
+            saveTabs()
+            say(if (existing == null) "Вкладка добавлена в фоне" else "Уже открыто во вкладке")
+            return
+        }
+        val shown = viewer
+        returns[main] = ReturnView(tab, page, shown?.first, shown?.first?.posts?.getOrNull(viewerPage)?.key,
+            viewerPage, under.toList())
+        trail.follow(main, next)
+        // Following a tag always shows its results, even when reusing an existing tab.
+        returns.remove(next)
+        switchTab(feedTabs.indexOf(next))
     }
 
     /**
@@ -471,9 +514,9 @@ class Hub(app: Application) : AndroidViewModel(app) {
         checkSaved(only = it.firstOrNull()?.id)
     }
 
-    fun followArtist(artist: Page.Artist) {
+    fun followArtist(artist: ArtistTab) {
         savedCall("saved_add", "name" to artist.name, "query" to artist.name,
-            "site" to artist.feed.site, "sites" to JSONArray(artist.feed.mix.toList())) {
+            "site" to artist.feed.site, "sites" to JSONArray(if (artist.feed.site == MIX) artist.feed.mix.toList() else emptyList<String>())) {
             say("Подписка добавлена в запросы")
             checkSaved(only = it.firstOrNull()?.id)
         }
@@ -812,6 +855,7 @@ class Hub(app: Application) : AndroidViewModel(app) {
             val o = arr.optJSONObject(i) ?: continue
             feedTabs.add(Feed(o.optString("tags")).apply {
                 site = o.optString("site", "e621"); order = o.optString("order", "order:hot")
+                artistName = o.optString("artist").takeIf { it.isNotBlank() }
                 // Tabs saved before each kept its own mix take the shared one.
                 val m = o.optJSONArray("mix")
                 mix.addAll(if (m != null) (0 until m.length()).map { m.getString(it) } else defaultMix())
@@ -831,22 +875,40 @@ class Hub(app: Application) : AndroidViewModel(app) {
 
     private fun saveTabs() {
         val arr = JSONArray()
-        for (f in feedTabs) arr.put(JSONObject().put("tags", f.tags).put("site", f.site).put("order", f.order).put("mix", JSONArray(f.mix.toList())))
+        for (f in feedTabs) arr.put(JSONObject().put("tags", f.tags).put("site", f.site).put("order", f.order)
+            .put("mix", JSONArray(f.mix.toList())).put("artist", f.artistName))
         prefs.edit { putString("tabs", arr.toString()).putInt("tabIndex", feedTabs.indexOfFirst { it === main }.coerceAtLeast(0)).putString("site", main.site) }
     }
 
-    /** Shows another tab; back's history belongs to the tab it was made in, so it goes. */
+    private data class ReturnView(
+        val tab: Tab, val page: Page?, val feed: Feed?, val key: String?, val index: Int, val under: List<Opened>,
+    )
+    private val returns = mutableMapOf<Feed, ReturnView>()
+    private val trail = TabTrail<Feed>()
+
     fun switchTab(i: Int) {
         val f = feedTabs.getOrNull(i) ?: return
-        viewer = null; under.clear(); page = null; tab = Tab.Feed
         if (f === main) return
+        viewer = null; under.clear(); page = null; tab = Tab.Feed
+        reopenComments = false
         main.job?.cancel(); main.loading = false
         // A query changed but never loaded: its old posts must not stay on show.
         if (main.stale) main.posts.clear()
         main = f
         site = f.site
-        history.clear(); backDepth = 0
+        history.clear()
+        updateBackDepth()
         showTokens(f.tags)
+        returns.remove(f)?.let { saved ->
+            tab = saved.tab
+            page = saved.page
+            saved.feed?.takeIf { it.posts.isNotEmpty() }?.let { source ->
+                val found = source.posts.indexOfFirst { it.key == saved.key }
+                viewerPage = if (found >= 0) found else saved.index.coerceIn(source.posts.indices)
+                under.addAll(saved.under)
+                viewer = source to viewerPage
+            }
+        }
         saveTabs()
     }
 
@@ -863,8 +925,12 @@ class Hub(app: Application) : AndroidViewModel(app) {
         if (feedTabs.size == 1) { search(""); return }
         f.job?.cancel()
         val wasMain = f === main
+        val parent = trail.parent(f)
+        trail.close(f)
+        returns.remove(f)
         feedTabs.removeAt(i)
-        if (wasMain) switchTab(i.coerceAtMost(feedTabs.lastIndex)) else saveTabs()
+        if (wasMain) switchTab(parent?.let { feedTabs.indexOf(it) } ?: i.coerceAtMost(feedTabs.lastIndex))
+        else { updateBackDepth(); saveTabs() }
     }
 
     // --- notifications ----------------------------------------------------------------
@@ -1250,6 +1316,7 @@ class Hub(app: Application) : AndroidViewModel(app) {
         val site: String,
         val mixPages: Map<String, Int>, val mixDone: Set<String>,
         val sources: List<String>,
+        val artistName: String?,
     )
 
     /** A viewer left open under another: its feed, its page, whether its comments were up. */
@@ -1270,6 +1337,10 @@ class Hub(app: Application) : AndroidViewModel(app) {
     /** The viewer's page now; it moves with every swipe, [viewer] keeps where it opened. */
     var viewerPage = 0
 
+    private fun updateBackDepth() {
+        backDepth = history.size + if (trail.parent(main) != null) 1 else 0
+    }
+
     private fun keepSpot() {
         if (main.posts.isEmpty() && main.tags.isBlank()) return
         history.addLast(Spot(
@@ -1282,15 +1353,20 @@ class Hub(app: Application) : AndroidViewModel(app) {
             site,
             HashMap(main.mixPages), HashSet(main.mixDone),
             activeSources,
+            main.artistName,
         ))
         while (history.size > 30) history.removeFirst()
-        backDepth = history.size
+        updateBackDepth()
     }
 
     /** Back to before the last search: the same posts, scrolled where they were, the post still open. */
     fun goBack() {
-        val s = history.removeLastOrNull() ?: return
-        backDepth = history.size
+        val s = history.removeLastOrNull()
+        if (s == null) {
+            trail.parent(main)?.let { switchTab(feedTabs.indexOf(it)) }
+            return
+        }
+        updateBackDepth()
         main.job?.cancel()
         main.loading = false
         main.error = null
@@ -1298,6 +1374,7 @@ class Hub(app: Application) : AndroidViewModel(app) {
         main.moreHidden = false
         main.kept = false
         main.tags = s.tags
+        main.artistName = s.artistName
         main.order = s.order
         main.posts.clear(); main.posts.addAll(s.posts)
         main.page = s.pageNo
@@ -1326,6 +1403,8 @@ class Hub(app: Application) : AndroidViewModel(app) {
      * words that make one of its options (or back to "any"), and every other
      * word is a chip, so rebuilding the query from the screen loses nothing.
      */
+    fun syncQuery() = showTokens(main.tags)
+
     private fun showTokens(t: String) {
         val words = t.split(' ').filter { it.isNotBlank() }.toMutableList()
         for (f in filters) {
@@ -1364,18 +1443,23 @@ class Hub(app: Application) : AndroidViewModel(app) {
         }
         main.order = searchOrder(main.order, t) { tag -> sources.any { tagCats[catKey(it, tag)] == 1 } }
         main.tags = t
+        main.artistName = null
         // The search screen shows what the feed searches, minus its filter cards.
         showTokens(t)
-        if (t.isNotBlank()) {
-            recent.remove(t); recent.add(0, t)
-            while (recent.size > 20) recent.removeAt(recent.lastIndex)
-            prefs.edit { putString("recent", recent.joinToString("\n")) }
-        }
+        rememberQuery(t)
         viewer = null
         under.clear()
         page = null
         tab = Tab.Feed
         load(main, reset = true)
+    }
+
+    private fun rememberQuery(t: String) {
+        if (t.isNotBlank()) {
+            recent.remove(t); recent.add(0, t)
+            while (recent.size > 20) recent.removeAt(recent.lastIndex)
+            prefs.edit { putString("recent", recent.joinToString("\n")) }
+        }
     }
 
     fun forgetRecent() {
@@ -1582,6 +1666,8 @@ class Hub(app: Application) : AndroidViewModel(app) {
     /** Every remote feed drops its posts and loads again when next on screen. */
     private fun reloadAll() {
         history.clear()
+        returns.clear()
+        trail.clear()
         backDepth = 0
         for (f in (feedTabs + listOf(main, favs, danFavs)).distinct()) {
             f.job?.cancel(); f.loading = false
@@ -1689,7 +1775,7 @@ class Hub(app: Application) : AndroidViewModel(app) {
         }
         if (was?.purpose == WebPurpose.Cloudflare && solved) {
             if (was.site != Site.Danbooru.code) say("Проверка завершена")
-            val feeds = listOfNotNull(main, favs, danFavs, (page as? Page.Posts)?.feed, (page as? Page.Artist)?.feed, viewer?.first)
+            val feeds = listOfNotNull(main, favs, danFavs, (page as? Page.Posts)?.feed, viewer?.first)
             for (f in (feeds + feedTabs).distinct()) {
                 if (f.error == null || f.cfSite != was.site) continue
                 if (f === favs && user == null) continue
