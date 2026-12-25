@@ -1647,8 +1647,9 @@ class Hub(app: Application) : AndroidViewModel(app) {
             val target = if (currentIndex >= 0) currentIndex else index.coerceIn(feed.posts.indices)
             val layout = feed.grid.layoutInfo
             val tile = layout.visibleItemsInfo.firstOrNull { it.key == feed.posts[target].key }
+            val visibleTop = if (feed === main && autoHide && !feed.barsHidden) 0 else layout.viewportStartOffset
             val visible = tile != null && tile.offset.y < layout.viewportEndOffset &&
-                tile.offset.y + tile.size.height > layout.viewportStartOffset
+                tile.offset.y + tile.size.height > visibleTop
             if (!visible) feed.grid.requestScrollToItem(target)
         }
         viewer = null

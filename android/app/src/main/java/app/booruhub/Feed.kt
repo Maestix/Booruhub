@@ -43,6 +43,7 @@ import androidx.compose.foundation.lazy.staggeredgrid.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.offset
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
@@ -73,9 +74,14 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -129,7 +135,8 @@ fun FeedScreen(
         }
     }
     val hideable = title == null && hub.autoHide && !hub.picking
-    val limit = with(androidx.compose.ui.platform.LocalDensity.current) { 42.dp.toPx() }
+    val density = LocalDensity.current
+    val limit = with(density) { 42.dp.toPx() }
     val bars = remember(feed, limit, hideable) {
         object : NestedScrollConnection {
             var distance = 0f
@@ -149,27 +156,31 @@ fun FeedScreen(
             if (!it) feed.barsHidden = false
         }
     }
-    Box(Modifier.fillMaxSize()) {
-        Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.statusBars)) {
-            AnimatedVisibility(!hideable || !feed.barsHidden) {
-                Column {
-                    Header(hub, feed, title, note, onBack)
-                    top?.invoke()
-                    if (title == null && feed.artistName == null) SortTabs(hub, feed)
-                    if (title == null && feed.order.startsWith(BEST) && feed.tags.isBlank() && hasBest(feed.site)) BestScales(hub, feed)
-                }
-            }
-            PullToRefreshBox(
-                isRefreshing = feed.loading && feed.page == 1 && feed.posts.isNotEmpty(),
-                onRefresh = { hub.load(feed, reset = true) },
-                modifier = Modifier.fillMaxSize(),
-            ) {
+    // The grid keeps the same viewport and content padding throughout the animation.
+    val overlay = title == null && hub.autoHide
+    var headerPx by remember(feed, overlay) { mutableIntStateOf(0) }
+    val hidden by animateFloatAsState(if (hideable && feed.barsHidden) 1f else 0f, tween(180), label = "feedHeader")
+    val header: @Composable () -> Unit = {
+        Header(hub, feed, title, note, onBack)
+        top?.invoke()
+        if (title == null && feed.artistName == null) SortTabs(hub, feed)
+        if (title == null && feed.order.startsWith(BEST) && feed.tags.isBlank() && hasBest(feed.site)) BestScales(hub, feed)
+    }
+    Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.statusBars).clipToBounds()) {
+        if (!overlay) header()
+        val inset = with(density) { headerPx.toDp() }
+        PullToRefreshBox(
+            isRefreshing = feed.loading && feed.page == 1 && feed.posts.isNotEmpty(),
+            onRefresh = { hub.load(feed, reset = true) },
+            modifier = Modifier.fillMaxSize(),
+        ) {
+            if (!overlay || headerPx > 0) {
                 // The design's dense masonry: edge to edge, hairline gaps, each
                 // tile in its file's proportions.
                 LazyVerticalStaggeredGrid(
                     columns = StaggeredGridCells.Fixed(hub.columns),
                     state = feed.grid,
-                    contentPadding = PaddingValues(start = 3.dp, end = 3.dp, top = 2.dp, bottom = pillClearance()),
+                    contentPadding = PaddingValues(start = 3.dp, end = 3.dp, top = inset + 2.dp, bottom = pillClearance()),
                     horizontalArrangement = Arrangement.spacedBy(3.dp),
                     verticalItemSpacing = 3.dp,
                     modifier = Modifier.fillMaxSize().nestedScroll(bars).pickByDrag(hub, feed),
@@ -189,6 +200,18 @@ fun FeedScreen(
                     item(span = StaggeredGridItemSpan.FullLine) { Footer(hub, feed, empty) }
                 }
             }
+            if (overlay) Column(
+                Modifier.fillMaxWidth()
+                    .onSizeChanged { headerPx = it.height }
+                    .offset {
+                        // Near the start never reveal empty space above the first row.
+                        val travel = if (feed.grid.firstVisibleItemIndex == 0)
+                            feed.grid.firstVisibleItemScrollOffset else headerPx
+                        IntOffset(0, -minOf(travel, (headerPx * hidden).toInt()))
+                    }
+                    .background(C.Bg)
+                    .pointerInput(Unit) { awaitPointerEventScope { while (true) awaitPointerEvent() } },
+            ) { header() }
         }
     }
 }
@@ -198,9 +221,13 @@ fun FeedScreen(
  * picks every tile from that one to the one under the finger now.
  */
 private fun Modifier.pickByDrag(hub: Hub, feed: Feed): Modifier = pointerInput(feed) {
-    fun at(o: androidx.compose.ui.geometry.Offset): Int? = feed.grid.layoutInfo.visibleItemsInfo.firstOrNull { item ->
-        o.x >= item.offset.x && o.x < item.offset.x + item.size.width && o.y >= item.offset.y && o.y < item.offset.y + item.size.height
-    }?.index?.takeIf { it < feed.posts.size }
+    fun at(o: Offset): Int? {
+        val layout = feed.grid.layoutInfo
+        val y = o.y + layout.viewportStartOffset
+        return layout.visibleItemsInfo.firstOrNull { item ->
+            o.x >= item.offset.x && o.x < item.offset.x + item.size.width && y >= item.offset.y && y < item.offset.y + item.size.height
+        }?.index?.takeIf { it < feed.posts.size }
+    }
     // Seen before the grid and its tiles (the Initial pass): once the press
     // has lasted, every move and the lift are taken here, so the grid does
     // not scroll and the tile does not also take it as a tap.
