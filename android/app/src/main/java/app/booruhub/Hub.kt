@@ -42,6 +42,7 @@ class ArtistTab(val name: String, val feed: Feed)
 
 /** A list of posts for one query, paged as the person scrolls. */
 class Feed(tags: String = "") {
+    var searchDraft by mutableStateOf<androidx.compose.ui.text.input.TextFieldValue?>(null)
     var artistName by mutableStateOf<String?>(null)
     var tags by mutableStateOf(tags)
     val posts = mutableStateListOf<Post>()
@@ -1444,6 +1445,7 @@ class Hub(app: Application) : AndroidViewModel(app) {
         }
         main.order = searchOrder(main.order, t) { tag -> sources.any { tagCats[catKey(it, tag)] == 1 } }
         main.tags = t
+        main.searchDraft = null
         main.artistName = null
         // The search screen shows what the feed searches, minus its filter cards.
         showTokens(t)

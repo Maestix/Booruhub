@@ -266,7 +266,7 @@ private fun CollectionCover(c: Coll, modifier: Modifier) {
 
 @Composable
 private fun LibraryLink(title: String, icon: androidx.compose.ui.graphics.vector.ImageVector, tint: Color, modifier: Modifier, open: () -> Unit) {
-    Row(modifier.clip(S.card).background(tint.copy(alpha = 0.13f)).clickable(onClick = open).padding(horizontal = 12.dp, vertical = 16.dp),
+    Row(modifier.clip(S.card).background(C.Surface).clickable(onClick = open).padding(horizontal = 12.dp, vertical = 16.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         Ico(icon, tint, 19.dp)
         Text(title, style = T.card.copy(fontSize = 13.sp))
@@ -309,7 +309,7 @@ fun CollectionsScreen(hub: Hub) {
     LaunchedEffect(filter, hub.collectionSort, folderId) { grid.scrollToItem(0) }
     Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.statusBars).abovePill().imePadding()) {
         PageHeader(folder?.name ?: "Библиотека", onBack = if (folder == null) null else ({ up() })) {
-            GhostButton("Создать", { adding = true }, icon = Icons.Plus, color = C.Violet300)
+            if (visible.isNotEmpty() || filter.isNotBlank()) GhostButton("Создать", { adding = true }, icon = Icons.Plus, color = C.Violet300)
         }
         LazyVerticalGrid(
             GridCells.Fixed(2), state = grid, modifier = Modifier.weight(1f),
@@ -333,7 +333,7 @@ fun CollectionsScreen(hub: Hub) {
             item(span = { GridItemSpan(2) }) {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                        Text("Коллекции · ${visible.size}", style = T.card, modifier = Modifier.weight(1f))
+                        Text("Коллекции · ${visible.size}", style = T.title.copy(fontSize = 18.sp), modifier = Modifier.weight(1f))
                         if (hub.colls.size > 1) Box {
                             Row(Modifier.clip(S.pill).clickable { sorting = true }.padding(vertical = 12.dp, horizontal = 6.dp),
                                 verticalAlignment = Alignment.CenterVertically) {
@@ -357,7 +357,7 @@ fun CollectionsScreen(hub: Hub) {
                 Column(Modifier.fillMaxWidth().card().padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     Ico(Icons.Folder, C.Violet300, 36.dp)
-                    Text(if (filter.isBlank() && folder != null) "Нет вложенных коллекций" else if (filter.isBlank()) "Первая коллекция" else "Совпадений нет", style = T.card)
+                    Text(if (filter.isBlank() && folder != null) "Нет вложенных коллекций" else if (filter.isBlank()) "Коллекций пока нет" else "Совпадений нет", style = T.card)
                     if (filter.isBlank()) {
                         Text("Нажмите на папку под постом, чтобы собрать работы с разных сайтов в одном месте.",
                             style = T.small, textAlign = TextAlign.Center)
@@ -375,7 +375,7 @@ fun CollectionsScreen(hub: Hub) {
                     }
                 }, onLongClick = { menu = c.id })) {
                     Box {
-                        CollectionCover(c, Modifier.fillMaxWidth().aspectRatio(1.25f))
+                        CollectionCover(c, Modifier.fillMaxWidth().aspectRatio(1f))
                         Text("${c.posts.size}", style = T.mono.copy(color = Color.White, fontSize = 11.sp),
                             modifier = Modifier.align(Alignment.BottomEnd).padding(7.dp).clip(S.pill).background(Color(0xCC0D0B12)).padding(horizontal = 8.dp, vertical = 3.dp))
                         if (c.pinned) Text("Закреплено", style = T.tiny.copy(color = C.Violet300),

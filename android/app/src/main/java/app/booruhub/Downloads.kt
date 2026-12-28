@@ -508,12 +508,13 @@ fun DownloadsScreen(hub: Hub) {
                 modifier = Modifier.padding(bottom = 4.dp),
             )
         }
-        Row(
-            Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp),
+        androidx.compose.foundation.layout.FlowRow(
+            Modifier.fillMaxWidth().padding(horizontal = 16.dp),
             horizontalArrangement = Arrangement.spacedBy(7.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             Chip("Текущие · ${counts[0]}", tab == 0) { tab = 0 }
-            Chip("Завершённые · ${counts[1]}", tab == 1) { tab = 1 }
+            Chip("Готовые · ${counts[1]}", tab == 1) { tab = 1 }
             Chip("Ошибки · ${counts[2]}", tab == 2, C.Bad) { tab = 2 }
         }
         Spacer(Modifier.height(12.dp))
@@ -523,9 +524,9 @@ fun DownloadsScreen(hub: Hub) {
             if (shown.isEmpty()) {
                 Text(
                     when (tab) {
-                        0 -> "Очередь пуста. Скачать файл — кнопка «Скачать» у поста."
+                        0 -> "Откройте пост и нажмите «Скачать», чтобы добавить файл в очередь."
                         1 -> "Пока ничего не скачано"
-                        else -> "Ошибок нет ✿"
+                        else -> "Ошибок загрузки нет"
                     },
                     style = T.small, textAlign = TextAlign.Center,
                     modifier = Modifier.align(Alignment.Center).padding(32.dp),
@@ -546,7 +547,21 @@ fun DownloadsScreen(hub: Hub) {
             }
         }
 
-        Row(
+        val canClear = shown.any { !it.publishing }
+        val canPause = tab == 0 && shown.any {
+            if (Downloads.paused) it.state == DlState.Paused else it.state in listOf(DlState.Running, DlState.Queued)
+        }
+        var confirmClear by remember(tab) { mutableStateOf(false) }
+        if (confirmClear) ConfirmDialog(
+            "Очистить очередь?",
+            "Текущие загрузки будут отменены. Скачанные файлы останутся в галерее.",
+            "Очистить",
+            { confirmClear = false },
+        ) {
+            confirmClear = false
+            Downloads.clear(tab)
+        }
+        if (canClear || canPause) Row(
             Modifier
                 .fillMaxWidth()
                 .background(Brush.verticalGradient(listOf(Color.Transparent, C.Bg)))
@@ -554,11 +569,13 @@ fun DownloadsScreen(hub: Hub) {
                 .padding(start = 16.dp, end = 16.dp, top = 8.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            BottomButton(if (Downloads.paused) "Продолжить" else "Пауза всех", C.Text, C.Tint, Modifier.weight(1f)) {
+            if (canPause) BottomButton(if (Downloads.paused) "Продолжить" else "Пауза всех", C.Text, C.Tint, Modifier.weight(1f)) {
                 if (Downloads.paused) Downloads.resumeAll() else Downloads.pauseAll()
             }
-            BottomButton("Очистить", C.Bad, C.Bad.copy(alpha = 0.14f), Modifier.weight(1f)) { Downloads.clear(tab) }
-        }
+            if (canClear) BottomButton("Очистить", C.Bad, C.Bad.copy(alpha = 0.14f), Modifier.weight(1f)) {
+                if (tab == 0) confirmClear = true else Downloads.clear(tab)
+            }
+        } else Spacer(Modifier.abovePill())
     }
 }
 

@@ -305,7 +305,7 @@ fun ViewerScreen(hub: Hub, feed: Feed, start: Int) {
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                RoundButton(Icons.Back, { hub.closeViewer(feed, pager.currentPage) }, size = 36.dp, bg = Color(0x8C0D0B12))
+                RoundButton(Icons.Back, { hub.closeViewer(feed, pager.currentPage) }, size = 36.dp, bg = Color(0x8C0D0B12), label = "Закрыть пост")
                 Column(Modifier.weight(1f)) {
                     Text("пост ${index + 1} / ${feed.posts.size}${if (feed.end) "" else "+"} · ${p.source.title}", style = T.body.copy(fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold))
                     Text("#${p.id} · ${p.width}×${p.height}", style = T.mono.copy(fontSize = 10.5.sp, color = C.N500))
@@ -872,7 +872,7 @@ internal fun DirectVideoScreen(hub: Hub, site: Site, url: String) {
             horizontalArrangement = Arrangement.spacedBy(10.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            RoundButton(Icons.Back, hub::closeDirectVideo, size = 36.dp, bg = Color(0x99140F1D))
+            RoundButton(Icons.Back, hub::closeDirectVideo, size = 36.dp, bg = Color(0x99140F1D), label = "Закрыть видео")
             Text("Видео · ${site.title}", style = T.body, modifier = Modifier.clip(S.pill)
                 .background(Color(0x99140F1D)).padding(horizontal = 12.dp, vertical = 6.dp))
         }

@@ -125,7 +125,7 @@ fun SourcePill(hub: Hub, onClick: () -> Unit) {
         Modifier
             .clip(S.pill)
             .background(Color(0x12FFFFFF))
-            .clickable(onClick = onClick)
+            .clickable(onClickLabel = "Выбрать источники", onClick = onClick)
             .padding(start = 9.dp, end = 10.dp, top = 6.dp, bottom = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp),

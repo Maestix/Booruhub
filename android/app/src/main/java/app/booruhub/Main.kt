@@ -1,5 +1,9 @@
 package app.booruhub
 
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
+
 import androidx.compose.ui.input.pointer.pointerInput
 
 import androidx.compose.ui.text.font.FontWeight
@@ -377,6 +381,7 @@ fun NavPill(hub: Hub, modifier: Modifier = Modifier) {
     ) {
         val gap = 1.dp
         val w = (maxWidth - gap * (navItems.size - 1)) / navItems.size
+        val showLabels = androidx.compose.ui.platform.LocalDensity.current.fontScale <= 1.15f && w >= 60.dp
         val at = navItems.indexOfFirst { it.tab == hub.tab }.coerceAtLeast(0)
         // The highlight slides to the chosen button and settles with a little give.
         val x by animateDpAsState((w + gap) * at, spring(dampingRatio = 0.68f, stiffness = 420f), label = "pill")
@@ -386,18 +391,19 @@ fun NavPill(hub: Hub, modifier: Modifier = Modifier) {
                 .width(w)
                 .height(42.dp)
                 .clip(RoundedCornerShape(24.dp))
-                .background(C.Violet.copy(alpha = 0.16f)),
+                .background(C.Accent.copy(alpha = 0.16f)),
         )
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(gap)) {
             for (item in navItems) {
                 val on = hub.tab == item.tab
-                val fg by animateColorAsState(if (on) C.Violet300 else C.N500, tween(220), label = "navfg")
+                val fg by animateColorAsState(if (on) C.Accent else C.N500, tween(220), label = "navfg")
                 val pop by animateFloatAsState(if (on) 1.14f else 1f, spring(dampingRatio = 0.35f, stiffness = 450f), label = "pop")
                 val src = remember { MutableInteractionSource() }
                 Column(
                     Modifier
                         .width(w)
                         .height(48.dp)
+                        .semantics { contentDescription = item.label; selected = on }
                         .pressable(src, 0.88f)
                         .clip(RoundedCornerShape(24.dp))
                         .clickable(src, indication = null) {
@@ -410,7 +416,7 @@ fun NavPill(hub: Hub, modifier: Modifier = Modifier) {
                     verticalArrangement = Arrangement.Center,
                 ) {
                     Box(Modifier.graphicsLayer { scaleX = pop; scaleY = pop }) { Ico(item.icon, fg, size = 18.dp) }
-                    Text(item.label, style = T.tiny.copy(color = fg, fontSize = if (w < 66.dp) 9.sp else 10.5.sp, lineHeight = 13.sp), maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+                    if (showLabels) Text(item.label, style = T.tiny.copy(color = fg, fontSize = if (w < 66.dp) 9.sp else 10.5.sp, lineHeight = 13.sp), maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
                 }
             }
         }

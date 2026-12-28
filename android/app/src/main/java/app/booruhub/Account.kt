@@ -96,11 +96,11 @@ private fun SettingsIndex(hub: Hub, cache: Long, query: String, onQuery: (String
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                     Text(item.title, style = T.card)
                     Text(when (item) {
-                        SettingsSection.Accounts -> "Подключено ${hub.logins.size + (if (hub.user != null) 1 else 0)} из ${Site.entries.count { it != Site.Konachan }} · API и Cloudflare"
+                        SettingsSection.Accounts -> "Подключено ${hub.logins.size + (if (hub.user != null) 1 else 0)} из ${Site.entries.count { it != Site.Konachan }} · вход и доступ к сайтам"
                         SettingsSection.Storage -> item.hint + if (cache >= 0) " · ${bytes(cache)}" else ""
                         SettingsSection.About -> "Обновления и лицензия · ${BuildConfig.VERSION_NAME}"
                         else -> item.hint
-                    }, style = T.small.copy(color = C.N400, fontSize = 12.sp))
+                    }, style = T.small.copy(color = C.N300, fontSize = 13.sp))
                 }
                 Ico(Icons.Right, C.N500, 18.dp)
             }
@@ -417,7 +417,7 @@ private fun SettingRow(
     ) {
         Text(label, style = T.body.copy(fontSize = 14.sp, color = labelColor),
             modifier = if (value.isEmpty()) Modifier else Modifier.padding(end = 12.dp))
-        if (value.isNotEmpty()) Text(value, style = T.mono.copy(fontSize = 12.sp, color = valueColor))
+        if (value.isNotEmpty()) Text(value, style = T.body.copy(fontSize = 13.sp, fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold, color = valueColor))
     }
 }
 

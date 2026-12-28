@@ -274,7 +274,7 @@ private fun PickHeader(hub: Hub, feed: Feed) {
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        RoundButton(Icons.Close, { hub.clearPicks() }, size = 34.dp, bg = C.Tint, tint = C.N300)
+        RoundButton(Icons.Close, { hub.clearPicks() }, size = 34.dp, bg = C.Tint, tint = C.N300, label = "Снять выделение")
         val n = hub.picked.size
         Text("Выбрано $n", style = T.title.copy(fontSize = 19.sp), modifier = Modifier.weight(1f))
         // What the grid shows: hidden posts are not picked, nor counted.
@@ -343,7 +343,7 @@ private fun Header(hub: Hub, feed: Feed, title: String?, note: String?, onBack: 
                     .size(30.dp)
                     .clip(RoundedCornerShape(9.dp))
                     .border(1.5.dp, if (n > 1) C.Violet300 else C.N600, RoundedCornerShape(9.dp))
-                    .clickable { tabsOpen = true },
+                    .clickable(onClickLabel = "Открыть список вкладок") { tabsOpen = true },
                 contentAlignment = Alignment.Center,
             ) {
                 AnimatedContent(
@@ -357,11 +357,10 @@ private fun Header(hub: Hub, feed: Feed, title: String?, note: String?, onBack: 
             }
         }
         if (!feed.local && title != null) {
-            RoundButton(Icons.Refresh, { hub.load(feed, reset = true) }, size = 34.dp, bg = C.Violet.copy(alpha = 0.18f), tint = C.Violet300)
+            RoundButton(Icons.Refresh, { hub.load(feed, reset = true) }, size = 34.dp, bg = C.Violet.copy(alpha = 0.18f), tint = C.Violet300, label = "Обновить ленту")
         }
         if (!feed.local && title == null) {
-            RoundButton(Icons.Search, { hub.page = null; hub.tab = Tab.Search }, size = 34.dp, bg = C.Tint, tint = C.N400)
-            RoundButton(Icons.Refresh, { hub.load(feed, reset = true) }, size = 34.dp, bg = C.Violet.copy(alpha = 0.18f), tint = C.Violet300)
+            RoundButton(Icons.Search, { hub.page = null; hub.tab = Tab.Search }, size = 34.dp, bg = C.Tint, tint = C.N400, label = "Открыть поиск")
         }
     }
 }

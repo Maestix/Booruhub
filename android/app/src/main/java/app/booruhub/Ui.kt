@@ -136,12 +136,14 @@ fun RoundButton(
     tint: Color = C.Text,
     bg: Color = Color(0xCC251C31),
     size: Dp = 48.dp,
+    label: String,
 ) {
     val src = remember { MutableInteractionSource() }
     Box(
         modifier
             .pressable(src, 0.86f)
             .size(size)
+            .semantics { contentDescription = label }
             .clip(CircleShape)
             .background(bg)
             .border(1.dp, C.Hair, CircleShape)
@@ -164,7 +166,7 @@ fun PrimaryButton(text: String, onClick: () -> Unit, modifier: Modifier = Modifi
             .clickable(interactionSource = src, indication = LocalIndication.current, enabled = enabled, role = Role.Button, onClick = onClick)
             .padding(horizontal = 20.dp),
         contentAlignment = Alignment.Center,
-    ) { Text(text, style = T.card.copy(color = Color.White, fontSize = 15.sp)) }
+    ) { Text(text, style = T.card.copy(color = if (enabled) C.OnAccent else C.Text, fontSize = 15.sp)) }
 }
 
 @Composable
@@ -315,7 +317,7 @@ fun Kicker(text: String, modifier: Modifier = Modifier) =
 /** The back arrow every inner screen starts with. */
 @Composable
 fun BackButton(onBack: () -> Unit) {
-    Box(Modifier.size(36.dp).clip(S.pill).springClick(0.85f, onClick = onBack), contentAlignment = Alignment.Center) {
+    Box(Modifier.size(36.dp).semantics { contentDescription = "Назад" }.clip(S.pill).springClick(0.85f, onClick = onBack), contentAlignment = Alignment.Center) {
         Ico(Icons.Back, C.N400, size = 20.dp)
     }
 }

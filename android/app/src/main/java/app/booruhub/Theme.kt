@@ -34,6 +34,7 @@ object C {
     val Sunk get() = if (amoled) Color.Black else Color(0xFF0F0A16)
     val Text = Color(0xFFEFE8F5)
     val Accent get() = accents[accentIndex]
+    val OnAccent = Color(0xFF140F1D)
     val Violet = Color(0xFFA98CE8)
     val Violet300 = Color(0xFFCBBAF4)
     val Violet600 = Color(0xFF8A6DCA)
@@ -49,7 +50,7 @@ object C {
     val Hair = Color(0x1AEFE8F5)
     val Tint = Color(0x0FEFE8F5)
 
-    val Glow get() = Brush.linearGradient(listOf(Accent, Violet))
+    val Glow get() = Brush.linearGradient(listOf(Accent, androidx.compose.ui.graphics.lerp(Accent, Violet, 0.5f)))
 }
 
 /** The cute voice: the wordmark and screen titles only. */

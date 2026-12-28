@@ -78,7 +78,7 @@ fun WebScreen(hub: Hub, web: Web) {
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            RoundButton(Icons.Close, { hub.closeWeb(solved = false) }, size = 40.dp, bg = C.Tint)
+            RoundButton(Icons.Close, { hub.closeWeb(solved = false) }, size = 40.dp, bg = C.Tint, label = "Закрыть браузер")
             Column(Modifier.weight(1f)) {
                 Text(
                     if (cf) "Проверка Cloudflare" else "Вход на e621",

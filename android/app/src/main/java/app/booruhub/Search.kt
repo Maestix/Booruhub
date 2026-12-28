@@ -1,5 +1,8 @@
 package app.booruhub
 
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.foundation.layout.heightIn
+
 import androidx.compose.runtime.mutableIntStateOf
 
 import androidx.compose.foundation.layout.navigationBarsPadding
@@ -29,7 +32,6 @@ import androidx.compose.foundation.layout.isImeVisible
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -58,7 +60,7 @@ import kotlinx.coroutines.delay
 private const val MARK = "\u200B"
 
 /** A filter card's choices: the one taken, and what taking another does. */
-class Picker(val label: String, val options: List<String>, val selected: Int, val onPick: (Int) -> Unit) {
+class Picker(val label: String, val options: List<String>, val selected: Int, val defaultIndex: Int = 0, val onPick: (Int) -> Unit) {
     val value get() = options.getOrElse(selected) { options.first() }
 }
 
@@ -126,9 +128,12 @@ fun SearchScreen(hub: Hub) {
     // The field always starts with an invisible mark, so a backspace in an
     // empty field still arrives as an edit: it takes the last chip back into
     // the field, to be erased or changed like text.
-    var field by remember { mutableStateOf(TextFieldValue(MARK, TextRange(1))) }
+    val feed = hub.main
+    val field = feed.searchDraft ?: TextFieldValue(MARK, TextRange(1))
+    val tagFocus = remember { androidx.compose.ui.focus.FocusRequester() }
+    val keyboard = androidx.compose.ui.platform.LocalSoftwareKeyboardController.current
     val input = field.text.removePrefix(MARK)
-    fun setInput(text: String) { field = TextFieldValue(MARK + text, TextRange(1 + text.length)) }
+    fun setInput(text: String) { feed.searchDraft = TextFieldValue(MARK + text, TextRange(1 + text.length)) }
     var hints by remember { mutableStateOf<List<TagHint>>(emptyList()) }
     var picking by remember { mutableStateOf<Picker?>(null) }
 
@@ -153,7 +158,7 @@ fun SearchScreen(hub: Hub) {
         if (!v.text.startsWith(MARK)) {
             // The mark itself was erased: a backspace at the very start.
             if (v.text.isEmpty() && input.isEmpty() && tokens.isNotEmpty()) setInput(tokens.removeAt(tokens.lastIndex))
-            else field = TextFieldValue(MARK + v.text, TextRange(1))
+            else feed.searchDraft = TextFieldValue(MARK + v.text, TextRange(1))
             return
         }
         val text = v.text.removePrefix(MARK)
@@ -166,7 +171,7 @@ fun SearchScreen(hub: Hub) {
             setInput(if (closed) "" else words.last())
             return
         }
-        field = v.copy(selection = TextRange(v.selection.start.coerceAtLeast(1), v.selection.end.coerceAtLeast(1)))
+        feed.searchDraft = v.copy(selection = TextRange(v.selection.start.coerceAtLeast(1), v.selection.end.coerceAtLeast(1)))
     }
 
     fun pick(name: String) {
@@ -220,6 +225,10 @@ fun SearchScreen(hub: Hub) {
                     .clip(S.card)
                     .background(C.Surface)
                     .border(1.dp, C.Violet.copy(alpha = 0.28f), S.card)
+                    .clickable(onClickLabel = "Ввести тег") {
+                        tagFocus.requestFocus()
+                        keyboard?.show()
+                    }
                     .padding(horizontal = 12.dp, vertical = 10.dp),
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp),
@@ -249,12 +258,12 @@ fun SearchScreen(hub: Hub) {
                     cursorBrush = SolidColor(C.Accent),
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search, autoCorrectEnabled = false),
                     keyboardActions = KeyboardActions(onSearch = { go() }),
-                    modifier = Modifier.widthIn(min = 120.dp).padding(vertical = 5.dp),
+                    modifier = Modifier.fillMaxWidth().focusRequester(tagFocus).padding(vertical = 5.dp),
                     decorationBox = { inner ->
                         Box {
                             if (input.isEmpty()) Text(
                                 if (tokens.isEmpty()) "тег, автор, персонаж…" else "ещё тег…",
-                                style = T.mono.copy(fontSize = 13.sp, color = C.N600),
+                                style = T.body.copy(fontSize = 13.sp, color = C.N500),
                             )
                             inner()
                         }
@@ -282,7 +291,42 @@ fun SearchScreen(hub: Hub) {
                         }
                     }
                 }
-            } else if (hub.recent.isNotEmpty() && input.isEmpty()) {
+            }
+
+            Kicker("ФИЛЬТРЫ")
+            // A tap opens the card's choices; nothing changes by an extra tap.
+            val cards = buildList<Picker> {
+                add(Picker("Рейтинг", RATING_STEPS.map(::ratingLabel), RATING_STEPS.indexOf(hub.ratings), defaultIndex = RATING_STEPS.indexOf(setOf("s", "q", "e"))) { hub.chooseRatings(RATING_STEPS[it]) })
+                // The best-of tab is an order too, where the site has one.
+                val orders = if (hasBest(hub.main.site)) ORDERS + ((BEST + "day") to "Лучшее") else ORDERS
+                val at = if (hub.main.order.startsWith(BEST)) orders.lastIndex else orders.indexOfFirst { it.first == hub.main.order }
+                add(Picker("Порядок", orders.map { it.second }, at) { if (it != at) hub.setOrder(hub.main, orders[it].first) })
+                for (f in hub.filters) add(Picker(f.label, f.options.map { it.second }, f.index) { f.index = it })
+            }
+            for (pair in cards.chunked(2)) {
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    for (card in pair) {
+                        Row(
+                            Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(C.Surface)
+                                .clickable { picking = card }
+                                .padding(start = 12.dp, end = 8.dp, top = 8.dp, bottom = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                Text(card.label, style = T.small.copy(fontSize = 11.sp, color = C.N400))
+                                Text(card.value, style = T.body.copy(fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = if (card.selected >= 0 && card.selected != card.defaultIndex) C.Accent else C.Text))
+                            }
+                            Ico(Icons.Down, C.N600, size = 16.dp)
+                        }
+                    }
+                    if (pair.size == 1) Spacer(Modifier.weight(1f))
+                }
+            }
+
+            if (hints.isEmpty() && hub.recent.isNotEmpty() && input.isEmpty()) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Kicker("НЕДАВНИЕ", Modifier.weight(1f))
                     Text("очистить", style = T.mono.copy(fontSize = 11.sp, color = C.N500), modifier = Modifier.clickable { hub.forgetRecent() }.padding(4.dp))
@@ -303,39 +347,6 @@ fun SearchScreen(hub: Hub) {
                             Text(r, style = T.mono.copy(fontSize = 12.5.sp, color = C.N300), maxLines = 1, modifier = Modifier.weight(1f))
                         }
                     }
-                }
-            }
-
-            Kicker("ФИЛЬТРЫ")
-            // A tap opens the card's choices; nothing changes by an extra tap.
-            val cards = buildList<Picker> {
-                add(Picker("Рейтинг", RATING_STEPS.map(::ratingLabel), RATING_STEPS.indexOf(hub.ratings)) { hub.chooseRatings(RATING_STEPS[it]) })
-                // The best-of tab is an order too, where the site has one.
-                val orders = if (hasBest(hub.main.site)) ORDERS + ((BEST + "day") to "Лучшее") else ORDERS
-                val at = if (hub.main.order.startsWith(BEST)) orders.lastIndex else orders.indexOfFirst { it.first == hub.main.order }
-                add(Picker("Порядок", orders.map { it.second }, at) { if (it != at) hub.setOrder(hub.main, orders[it].first) })
-                for (f in hub.filters) add(Picker(f.label, f.options.map { it.second }, f.index) { f.index = it })
-            }
-            for (pair in cards.chunked(2)) {
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    for (card in pair) {
-                        Row(
-                            Modifier
-                                .weight(1f)
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(C.Surface)
-                                .clickable { picking = card }
-                                .padding(start = 12.dp, end = 8.dp, top = 10.dp, bottom = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                                Text(card.label, style = T.mono.copy(fontSize = 10.5.sp, color = C.N500))
-                                Text(card.value, style = T.body.copy(fontSize = 13.sp, fontWeight = FontWeight.SemiBold), maxLines = 1)
-                            }
-                            Ico(Icons.Down, C.N600, size = 16.dp)
-                        }
-                    }
-                    if (pair.size == 1) Spacer(Modifier.weight(1f))
                 }
             }
             Spacer(Modifier.height(8.dp))
@@ -359,20 +370,20 @@ fun SearchScreen(hub: Hub) {
             Row(
                 Modifier
                     .fillMaxWidth()
-                    .height(54.dp)
+                    .heightIn(min = 54.dp)
                     .clip(RoundedCornerShape(18.dp))
                     .background(C.Glow)
                     .clickable { go() }
                     .padding(horizontal = 18.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text("Найти", style = T.card.copy(fontSize = 15.sp, color = Color.White), modifier = Modifier.weight(1f))
+                Text("Найти", style = T.card.copy(fontSize = 15.sp, color = C.OnAccent), modifier = Modifier.weight(1f))
                 Text(
                     listOf(
                         if (n == 0) "все посты" else "$n ${plural(n, "тег", "тега", "тегов")}",
                         if (active > 0) "$active ${plural(active, "фильтр", "фильтра", "фильтров")}" else null,
                     ).filterNotNull().joinToString(" · "),
-                    style = T.mono.copy(fontSize = 11.5.sp, color = Color.White.copy(alpha = 0.8f)),
+                    style = T.small.copy(fontSize = 11.5.sp, color = C.OnAccent),
                 )
             }
             var saving by remember { mutableStateOf(false) }
