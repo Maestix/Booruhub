@@ -2,6 +2,7 @@ package app.booruhub
 
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.widthIn
 
 import androidx.compose.runtime.mutableIntStateOf
 
@@ -218,7 +219,8 @@ fun SearchScreen(hub: Hub) {
                 }
             }
 
-            // The tag box: chips for what is entered, a field for the next one.
+            val tagInputMinimum = with(androidx.compose.ui.platform.LocalDensity.current) { 120.sp.toDp() }
+            // Measure a minimum for wrapping, then fill the rest of that row.
             FlowRow(
                 Modifier
                     .fillMaxWidth()
@@ -258,7 +260,10 @@ fun SearchScreen(hub: Hub) {
                     cursorBrush = SolidColor(C.Accent),
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search, autoCorrectEnabled = false),
                     keyboardActions = KeyboardActions(onSearch = { go() }),
-                    modifier = Modifier.fillMaxWidth().focusRequester(tagFocus).padding(vertical = 5.dp),
+                    modifier = Modifier.weight(1f)
+                        .widthIn(min = tagInputMinimum)
+                        .focusRequester(tagFocus)
+                        .padding(vertical = 5.dp),
                     decorationBox = { inner ->
                         Box {
                             if (input.isEmpty()) Text(
