@@ -4,15 +4,31 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class TagTabsTest {
+    @Test fun backClosesOnlyTabsCreatedByTheTransition() {
+        val trail = TabTrail<String>()
+        trail.follow("home", "artist", created = true)
+        trail.follow("artist", "tag", created = true)
+        assertTrue(trail.closesOnBack("tag"))
+        trail.close("tag")
+        assertFalse(trail.closesOnBack("tag"))
+        assertTrue(trail.closesOnBack("artist"))
+        assertEquals("home", trail.parent("artist"))
+        trail.follow("other", "artist", created = false)
+        assertFalse(trail.closesOnBack("artist"))
+        assertEquals("other", trail.parent("artist"))
+    }
+
     @Test fun closingIntermediateTabSkipsIt() {
         val trail = TabTrail<String>()
         trail.follow("home", "artist")
-        trail.follow("artist", "tag")
+        trail.follow("artist", "tag", created = true)
         assertEquals("artist", trail.parent("tag"))
         assertEquals("home", trail.parent("artist"))
         trail.close("artist")
+        assertTrue(trail.closesOnBack("tag"))
         assertEquals("home", trail.parent("tag"))
         trail.close("home")
+        assertFalse(trail.closesOnBack("tag"))
         assertNull(trail.parent("tag"))
     }
 

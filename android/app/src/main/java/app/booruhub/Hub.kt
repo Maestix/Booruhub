@@ -312,7 +312,7 @@ class Hub(app: Application) : AndroidViewModel(app) {
         val shown = viewer
         returns[main] = ReturnView(tab, page, shown?.first, shown?.first?.posts?.getOrNull(viewerPage)?.key,
             viewerPage, under.toList())
-        trail.follow(main, next)
+        trail.follow(main, next, created = existing == null)
         // Following a tag always shows its results, even when reusing an existing tab.
         returns.remove(next)
         switchTab(feedTabs.indexOf(next))
@@ -1363,7 +1363,8 @@ class Hub(app: Application) : AndroidViewModel(app) {
     fun goBack() {
         val s = history.removeLastOrNull()
         if (s == null) {
-            trail.parent(main)?.let { switchTab(feedTabs.indexOf(it)) }
+            if (trail.closesOnBack(main)) closeTab(feedTabs.indexOf(main))
+            else trail.parent(main)?.let { switchTab(feedTabs.indexOf(it)) }
             return
         }
         updateBackDepth()
