@@ -29,3 +29,23 @@ internal fun newBlockRules(existing: List<String>, rules: Iterable<String>): Lis
         rule.takeIf { it.isNotEmpty() && seen.add(it) }
     }
 }
+
+/** How many posts a page of a feed asks for. */
+const val PAGE = 60
+
+/** Rust divides the total by the active sources. Keep each site's page size stable. */
+internal fun mixLimit(total: Int, active: Int) = (PAGE / total).coerceAtLeast(20) * active
+
+/** The sort tabs from the original design, as e621 order tags. */
+val ORDERS = listOf("order:hot" to "Популярное", "" to "Новое", "order:random" to "Случайное", "order:comment_bumped" to "Обсуждаемое")
+
+// An artist's catalogue should include older works, even when opened from Hot.
+internal fun searchOrder(current: String, tags: String, isArtist: (String) -> Boolean): String =
+    if (tags.split(' ').any { it.isNotEmpty() && !it.startsWith('-') && ':' !in it && isArtist(it.removePrefix("~")) }) "" else current
+
+/** The site's own best-of page, by span: a tab of its own where the site has one. */
+const val BEST = "best:"
+val BEST_SCALES = listOf("day" to "день", "week" to "неделя", "month" to "месяц")
+
+/** Sites with a best-of page. */
+fun hasBest(site: String) = site == "e621" || site == "danbooru"

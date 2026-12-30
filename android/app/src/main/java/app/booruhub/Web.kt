@@ -159,3 +159,7 @@ fun WebScreen(hub: Hub, web: Web) {
         }
     }
 }
+
+enum class WebPurpose { Cloudflare, ApiKey }
+
+data class Web(val url: String, val purpose: WebPurpose, val site: String = "e621")

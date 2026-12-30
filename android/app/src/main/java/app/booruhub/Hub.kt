@@ -12,7 +12,6 @@ import kotlinx.coroutines.Dispatchers
 import android.app.Application
 import android.content.Context
 import android.webkit.CookieManager
-import androidx.compose.foundation.lazy.staggeredgrid.LazyStaggeredGridState
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
@@ -22,91 +21,6 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.withLock
-
-enum class Tab { Feed, Search, Library, Downloads, Settings }
-
-/** A screen opened over a tab, with a back arrow. */
-sealed interface Page {
-    data object Saved : Page
-    data object Blacklist : Page
-    data object Favorites : Page
-    data class Collection(val id: Long) : Page
-    /** A pool's posts in reading order, or a post's family. */
-    class Posts(
-        val title: String, val note: String, val feed: Feed,
-        val empty: String = "Пусто", val pool: Pool? = null,
-    ) : Page
-}
-
-class ArtistTab(val name: String, val feed: Feed)
-
-/** A list of posts for one query, paged as the person scrolls. */
-class Feed(tags: String = "") {
-    var searchDraft by mutableStateOf<androidx.compose.ui.text.input.TextFieldValue?>(null)
-    var artistName by mutableStateOf<String?>(null)
-    var tags by mutableStateOf(tags)
-    val posts = mutableStateListOf<Post>()
-    var loading by mutableStateOf(false)
-    var error by mutableStateOf<String?>(null)
-    var end by mutableStateOf(false)
-    var page = 1
-    var job: Job? = null
-    var barsHidden by mutableStateOf(false)
-    val grid = LazyStaggeredGridState()
-    /** A collection's posts, kept on the phone: nothing to load. */
-    var local = false
-    /** One of [ORDERS]' keys: the sort tab under the header. */
-    var order by mutableStateOf("order:hot")
-    /** A [Site.code], or [MIX]. */
-    var site by mutableStateOf("e621")
-    /** The sources a mixed feed takes from, in the list's order: each tab its own. */
-    val mix = mutableStateListOf<String>()
-    /** A pool's posts by id, in order: the feed pages through these instead of a query. */
-    var ids: List<Long>? = null
-    var openFirstFromLink = false
-    /**
-     * A reset asked for but not yet done (it failed or was cancelled): the
-     * posts on screen belong to the old query, so the next load starts over
-     * instead of appending to them.
-     */
-    var stale = false
-    /** The site whose Cloudflare check stopped the last load, if one did. */
-    var cfSite by mutableStateOf<String?>(null)
-    var moreHidden by mutableStateOf(false)
-    /** A mixed feed's next page on each site; a site missing starts at 1. */
-    val mixPages = HashMap<String, Int>()
-    /** A mixed feed's sites that have nothing more. */
-    val mixDone = HashSet<String>()
-    /**
-     * The posts on show are the first page kept from the last launch, shown
-     * while the fresh one comes; that one replaces them (see [Hub.load]).
-     */
-    var kept = false
-}
-
-/** How many posts a page of a feed asks for. */
-const val PAGE = 60
-
-/** Rust divides the total by the active sources. Keep each site's page size stable. */
-internal fun mixLimit(total: Int, active: Int) = (PAGE / total).coerceAtLeast(20) * active
-
-/** The sort tabs from the original design, as e621 order tags. */
-val ORDERS = listOf("order:hot" to "Популярное", "" to "Новое", "order:random" to "Случайное", "order:comment_bumped" to "Обсуждаемое")
-
-// An artist's catalogue should include older works, even when opened from Hot.
-internal fun searchOrder(current: String, tags: String, isArtist: (String) -> Boolean): String =
-    if (tags.split(' ').any { it.isNotEmpty() && !it.startsWith('-') && ':' !in it && isArtist(it.removePrefix("~")) }) "" else current
-
-/** The site's own best-of page, by span: a tab of its own where the site has one. */
-const val BEST = "best:"
-val BEST_SCALES = listOf("day" to "день", "week" to "неделя", "month" to "месяц")
-
-/** Sites with a best-of page. */
-fun hasBest(site: String) = site == "e621" || site == "danbooru"
-
-enum class WebPurpose { Cloudflare, ApiKey }
-
-data class Web(val url: String, val purpose: WebPurpose, val site: String = "e621")
 
 fun humanError(e: Exception): String {
     android.util.Log.w("booruhub", "request failed", e)
@@ -122,6 +36,7 @@ fun humanError(e: Exception): String {
 
 class Hub(app: Application) : AndroidViewModel(app) {
     private val prefs = app.getSharedPreferences("booruhub", Context.MODE_PRIVATE)
+    private val feedCache = FeedCache(java.io.File(app.cacheDir, "feed.json"))
 
     init {
         C.amoled = prefs.getBoolean("amoled", false)
@@ -1205,9 +1120,6 @@ class Hub(app: Application) : AndroidViewModel(app) {
 
     // --- an instant start ------------------------------------------------------------------
 
-    private val keptFile get() = java.io.File(getApplication<Application>().cacheDir, "feed.json")
-    private val cacheWrites = Dispatchers.IO.limitedParallelism(1)
-
     /** What the kept page answers: the same source, query, ratings and mix. */
     private fun keptKey(feed: Feed): String {
         // Best day/week/month share the same query string. Never reuse old
@@ -1224,20 +1136,7 @@ class Hub(app: Application) : AndroidViewModel(app) {
     private fun keepFirstPage(feed: Feed) {
         val key = keptKey(feed)
         val posts = feed.posts.take(PAGE)
-        val cache = keptFile
-        viewModelScope.launch(cacheWrites) {
-            if (posts.isEmpty()) {
-                cache.delete()
-                return@launch
-            }
-            runCatching {
-                val arr = JSONArray()
-                for (p in posts) arr.put(p.toJson().put("blocked", p.blocked))
-                val tmp = java.io.File(cache.path + ".tmp")
-                tmp.writeText(JSONObject().put("key", key).put("posts", arr).toString())
-                tmp.renameTo(cache)
-            }
-        }
+        viewModelScope.launch { feedCache.write(key, posts) }
     }
 
     /**
@@ -1245,11 +1144,8 @@ class Hub(app: Application) : AndroidViewModel(app) {
      * the fresh one loads (the feed screen starts that load, seeing [Feed.kept]).
      */
     private fun showKeptPage() {
-        val o = runCatching { JSONObject(keptFile.readText()) }.getOrNull() ?: return
-        if (o.optString("key") != keptKey(main) || main.posts.isNotEmpty()) return
-        val a = o.optJSONArray("posts") ?: return
-        val posts = (0 until a.length()).mapNotNull { runCatching { postFromJson(a.getJSONObject(it)) }.getOrNull() }
-            .filter { !(blockHide && it.blocked) }
+        if (main.posts.isNotEmpty()) return
+        val posts = feedCache.read(keptKey(main)).filterNot { blockHide && it.blocked }
         if (posts.isEmpty()) return
         main.posts.addAll(posts)
         main.stale = true
@@ -1962,15 +1858,4 @@ class Hub(app: Application) : AndroidViewModel(app) {
         if (p.fileUrl == null) { say("У поста нет файла"); return }
         if (Downloads.add(p)) say("Скачиваю #${p.id}") else say("Уже в загрузках")
     }
-}
-
-/** The newest release as the app sees it. */
-sealed interface UpdateState {
-    val release: Release? get() = null
-
-    data object Checking : UpdateState
-    data class Found(override val release: Release) : UpdateState
-    data class Downloading(override val release: Release, val progress: Float) : UpdateState
-    data class Ready(override val release: Release, val file: java.io.File) : UpdateState
-    data class Failed(override val release: Release, val error: String) : UpdateState
 }

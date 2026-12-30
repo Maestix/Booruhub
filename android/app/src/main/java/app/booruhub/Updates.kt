@@ -170,3 +170,14 @@ object Updates {
         ctx.startActivity(i)
     }
 }
+
+/** The newest release as the app sees it. */
+sealed interface UpdateState {
+    val release: Release? get() = null
+
+    data object Checking : UpdateState
+    data class Found(override val release: Release) : UpdateState
+    data class Downloading(override val release: Release, val progress: Float) : UpdateState
+    data class Ready(override val release: Release, val file: java.io.File) : UpdateState
+    data class Failed(override val release: Release, val error: String) : UpdateState
+}
