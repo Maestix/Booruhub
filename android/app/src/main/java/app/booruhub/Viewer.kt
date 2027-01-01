@@ -1,5 +1,9 @@
 package app.booruhub
 
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+
 import androidx.core.net.toUri
 
 import androidx.compose.runtime.derivedStateOf
@@ -587,17 +591,23 @@ private fun InfoPanel(
             Row(
                 Modifier
                     .weight(1f)
-                    .height(48.dp)
+                    .heightIn(min = 48.dp)
                     .clip(RoundedCornerShape(15.dp))
                     .background(C.Glow)
-                    .clickable {
+                    .clickable(
+                        enabled = dl?.publishing != true,
+                        role = Role.Button,
+                        onClickLabel = if (dl?.state == DlState.Running || dl?.state == DlState.Queued)
+                            "Приостановить загрузку" else action,
+                    ) {
                         when (dl?.state) {
                             DlState.Done -> Downloads.open(ctx, dl, hub)
                             DlState.Paused -> Downloads.toggle(dl)
                             DlState.Running, DlState.Queued -> if (!dl.publishing) Downloads.toggle(dl)
                             else -> hub.download(p)
                         }
-                    },
+                    }
+                    .padding(horizontal = 8.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
             ) {
@@ -605,24 +615,27 @@ private fun InfoPanel(
                     DlState.Done -> Icons.Check
                     DlState.Failed -> Icons.Refresh
                     else -> Icons.Download
-                }, Color.White, size = 18.dp)
-                Text(action, style = T.card.copy(fontSize = 14.sp, color = Color.White), maxLines = 1)
+                }, C.OnAccent, size = 18.dp)
+                Text(action, style = T.card.copy(fontSize = 14.sp, color = C.OnAccent))
             }
             HeartSquare(p.key, hub.faved(p)) { hub.toggleFav(feed, index) }
             Box(
-                Modifier.size(48.dp).clip(RoundedCornerShape(15.dp)).background(C.Tint)
+                Modifier.size(48.dp).semantics { contentDescription = "Добавить в коллекцию" }
+                    .clip(RoundedCornerShape(15.dp)).background(C.Tint)
                     .combinedClickable(onClickLabel = "В коллекцию", onLongClickLabel = "В последнюю коллекцию",
                         onLongClick = { hub.quickCollect(p, onCollect) }, onClick = onCollect),
                 contentAlignment = Alignment.Center,
             ) {
                 Ico(Icons.Folder, if (hub.colls.any { c -> c.posts.any { it.key == p.key } }) C.Violet300 else C.N300, size = 20.dp)
             }
-            Square(Icons.Share, C.N300, C.Tint) {
+            Square(Icons.Share, "Поделиться постом") {
                 val send = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, p.webUrl)
                 runCatching { ctx.startActivity(Intent.createChooser(send, null)) }
+                    .onFailure { hub.say("Не удалось поделиться постом") }
             }
-            Square(Icons.External, C.N300, C.Tint) {
+            Square(Icons.External, "Открыть пост в браузере") {
                 runCatching { openOutsideBooruHub(ctx, p.webUrl.toUri()) }
+                    .onFailure { hub.say("Не удалось открыть пост в браузере") }
             }
         }
     }
@@ -662,11 +675,13 @@ private fun VoteChip(dir: Int, count: Int, mine: Boolean, onClick: () -> Unit) {
 }
 
 @Composable
-private fun Square(icon: androidx.compose.ui.graphics.vector.ImageVector, tint: Color, bg: Color, onClick: () -> Unit) {
+private fun Square(icon: androidx.compose.ui.graphics.vector.ImageVector, label: String, onClick: () -> Unit) {
     Box(
-        Modifier.width(48.dp).height(48.dp).clip(RoundedCornerShape(15.dp)).background(bg).springClick(0.86f, onClick = onClick),
+        Modifier.size(48.dp).semantics { contentDescription = label }
+            .clip(RoundedCornerShape(15.dp)).background(C.Tint)
+            .clickable(role = Role.Button, onClick = onClick),
         contentAlignment = Alignment.Center,
-    ) { Ico(icon, tint, size = 20.dp) }
+    ) { Ico(icon, C.N300, size = 20.dp) }
 }
 
 /** The heart: it jumps and throws a ring of sparks when it fills, shrinks a little when it empties. */
@@ -717,7 +732,8 @@ private fun HeartSquare(post: String, on: Boolean, onClick: () -> Unit) {
             }
             .clip(RoundedCornerShape(15.dp))
             .background(bg)
-            .clickable(interactionSource = src, indication = LocalIndication.current, onClick = onClick),
+            .semantics { contentDescription = if (on) "Убрать из избранного" else "Добавить в избранное" }
+            .clickable(interactionSource = src, indication = LocalIndication.current, role = Role.Button, onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
         Box(Modifier.graphicsLayer { scaleX = pop.value; scaleY = pop.value }) {

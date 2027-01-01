@@ -1,56 +1,66 @@
-# BooruHub
+# <img src="docs/icon.svg" width="38" align="middle" alt=""> BooruHub
 
-Android-клиент для e621, Danbooru, Gelbooru, Rule34 и Konachan: по одному или в общей ленте.
+BooruHub собирает посты с e621, Danbooru, Gelbooru, Rule34 и Konachan в одну ленту на Android. Для каждой вкладки можно выбрать свои сайты и теги.
 
-<p align="center">
-  <img src="docs/screenshots/feed.webp" width="250" alt="Смешанная лента">
-  <img src="docs/screenshots/viewer.webp" width="250" alt="Просмотр поста">
-  <img src="docs/screenshots/tags.webp" width="250" alt="Теги поста">
-</p>
-
-*English: an Android client for e621, Danbooru, Gelbooru, Rule34 and Konachan. Russian UI only for now.*
-
-> 🔞 **18+.** Контент для взрослых. Фильтр по рейтингу в настройках.
-
-## ✨ Что умеет
-
-- 🔍 Один запрос в синтаксисе e621 (`rating:s`, `order:score`, `-tag`, `~a ~b`) работает на всех сайтах.
-- 🗂️ Вкладки со своим набором сайтов, сохранённые запросы с уведомлениями о новом, «Лучшее» за период.
-- 🖼️ Ноты, пулы, родительские посты, комментарии, вики тега по долгому нажатию, голоса на e621.
-- ❤️ Избранное из аккаунта (e621, Danbooru) или локально (Gelbooru, Rule34, Konachan), вложенные коллекции, сеты e621.
-- 🎨 Страницы художников с подпиской через сохранённые запросы. Вкладка «Все» открывает тег без дополнительной сортировки.
-- 📱 В разделе «Лента и фильтры» можно выбрать AMOLED, акцентный цвет и автоскрытие панелей.
-- 👆 При просмотре фото касание скрывает панели, свайп вниз закрывает фото. В разделе «Просмотр и память» можно заменить зум по двойному тапу на лайк и включить локальную историю последних 100 постов.
-- 📦 Выделение пачкой, фоновые загрузки, чёрный список с синхронизацией e621, бэкап в JSON.
+**[Скачать APK из последнего релиза](https://github.com/Maestix/Booruhub/releases/latest)** · Android 10 и новее · arm64 и x86_64 · Интерфейс на русском · **18+** · [English](README.en.md)
 
 <p align="center">
-  <img src="docs/screenshots/wiki.webp" width="200" alt="Вики тега">
-  <img src="docs/screenshots/pick.webp" width="200" alt="Выделение пачкой">
-  <img src="docs/screenshots/sources.webp" width="200" alt="Источники">
-  <img src="docs/screenshots/search.webp" width="200" alt="Поиск">
+  <img src="docs/screenshots/feed.webp" width="31%" alt="Поиск пейзажей на Danbooru">
+  <img src="docs/screenshots/viewer.webp" width="31%" alt="Просмотр поста">
+  <img src="docs/screenshots/tags.webp" width="31%" alt="Теги поста">
 </p>
 
-## 📲 Установка
+## Поиск и просмотр
 
-APK в [Releases](../../releases). Android 10+, arm64 и x86_64.
+- Поиск понимает синтаксис e621. Запрос `landscape -city order:score` покажет пейзажи без тега `city`, начиная с самых высоко оценённых.
+- Нажмите на тег в посте, чтобы открыть поиск в новой вкладке. Удерживайте тег, чтобы прочитать статью о нём.
+- Чтобы следить за художником, сохраните запрос с его тегом и включите уведомления о новых постах.
+- Комикс можно сохранить целиком. Откройте пул и добавьте его в коллекции или скачайте в отдельную папку с названием пула.
+- Если браузер открыл пост у себя, выберите **Поделиться → BooruHub**.
 
-Gelbooru и Rule34 требуют бесплатный API-ключ из настроек аккаунта на сайте: «Настройки → Другие источники». e621 и Danbooru работают без входа, но Danbooru тогда ищет максимум по двум тегам.
+<details>
+<summary>Ещё скриншоты</summary>
 
-## 🛠️ Сборка
+<p align="center">
+  <img src="docs/screenshots/search.webp" width="31%" alt="Поиск">
+  <img src="docs/screenshots/library.webp" width="31%" alt="Библиотека">
+  <img src="docs/screenshots/settings.webp" width="31%" alt="Настройки">
+</p>
+</details>
 
-Compose поверх ядра на Rust (`crates/core`, JNI в `crates/android`). Нужны JDK 17, Android SDK 37, NDK `29.0.14206865`, Rust 1.88+ с `aarch64-linux-android` и `x86_64-linux-android`.
+<details>
+<summary>Подключение сайтов</summary>
+
+| Сайт | Что нужно для просмотра | Где хранится избранное |
+| --- | --- | --- |
+| e621 | Можно без входа | В аккаунте e621 |
+| Danbooru | Без входа поиск ограничен двумя тегами | В аккаунте Danbooru |
+| Gelbooru и Rule34 | User ID и API-ключ для каждого сайта | На устройстве |
+| Konachan | Можно без входа | На устройстве |
+
+Для Gelbooru и Rule34 откройте на сайте **My Account → Options → API Access Credentials**. В BooruHub перейдите в **Настройки → Аккаунты → Другие источники** и выберите сайт. Строку `&api_key=…&user_id=…` можно вставить целиком в любое из двух полей.
+
+</details>
+
+## Сборка
+
+Интерфейс написан на Kotlin с Jetpack Compose. Ядро на Rust находится в [crates/core](crates/core), код для JNI — в [crates/android](crates/android).
+
+Понадобятся JDK 17, Android SDK 37, NDK `29.0.14206865` и Rust 1.88 или новее. Запускайте команды из корня репозитория.
 
 ```sh
+rustup target add aarch64-linux-android x86_64-linux-android
+cargo test -p booruhub-core
 cd android
-./gradlew assembleRelease              # arm64 и x86_64
-./gradlew assembleRelease -Parm64Only  # только arm64
-cargo test -p booruhub-core            # тесты ядра
+./gradlew assembleRelease
 ```
 
-Без `android/keystore.properties` APK подписывается отладочным ключом и поверх релизной версии не встанет.
+Для сборки только под arm64 добавьте `-Parm64Only` к команде Gradle.
 
-## 📜 Лицензия
+Без `android/keystore.properties` сборка подписывается отладочным ключом. Установить её поверх версии из GitHub Releases не получится.
 
-[GPL-3.0-or-later](LICENSE) с условием по п. 7(b): строка об авторе в «О программе» должна остаться. См. [NOTICE](NOTICE).
+## Лицензия
 
-Проект не связан с перечисленными сайтами.
+[GPL-3.0-or-later](LICENSE). По дополнительному условию пункта 7(b) в разделе «О программе» нужно сохранить строку об авторе. Подробности в [NOTICE](NOTICE).
+
+BooruHub не связан с перечисленными сайтами.

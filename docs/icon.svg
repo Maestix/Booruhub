@@ -1,0 +1,41 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="512" height="512">
+  <title>BooruHub</title>
+  <defs>
+    <linearGradient id="tile" x2=".22" y2="1">
+      <stop stop-color="#321e40"/><stop offset="1" stop-color="#0c0913"/>
+    </linearGradient>
+    <radialGradient id="halo">
+      <stop stop-color="#ff91e5" stop-opacity=".52"/><stop offset="1" stop-color="#a953b2" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="rim" x2=".35" y2="1">
+      <stop stop-color="#865584"/><stop offset="1" stop-color="#33213e"/>
+    </linearGradient>
+    <linearGradient id="pink" x1=".18" x2=".78" y2="1">
+      <stop stop-color="#fff1fd"/><stop offset=".22" stop-color="#ffb3dc"/>
+      <stop offset=".53" stop-color="#f296e6"/><stop offset="1" stop-color="#bc97ff"/>
+    </linearGradient>
+    <linearGradient id="ring">
+      <stop stop-color="#fcd8ff"/><stop offset=".36" stop-color="#b387ff"/>
+      <stop offset=".75" stop-color="#ffa3df"/><stop offset="1" stop-color="#ffd4fa"/>
+    </linearGradient>
+    <filter id="soft" x="-60%" y="-60%" width="220%" height="220%">
+      <feGaussianBlur stdDeviation="4"/>
+    </filter>
+    <g id="paw" fill="url(#pink)" stroke="#ffdafb" stroke-opacity=".6" stroke-width=".9">
+      <ellipse cx="34" cy="55" rx="8.2" ry="11.6" transform="rotate(-28 34 55)"/>
+      <ellipse cx="52" cy="39" rx="9.3" ry="13.6" transform="rotate(-13 52 39)"/>
+      <ellipse cx="76" cy="39" rx="9.3" ry="13.6" transform="rotate(13 76 39)"/>
+      <ellipse cx="94" cy="55" rx="8.2" ry="11.6" transform="rotate(28 94 55)"/>
+      <path fill-rule="evenodd" d="M64 57C53 57 48 67 41 75C29 90 40 104 54 100Q64 97 74 100C88 104 99 90 87 75C80 67 75 57 64 57Z M64 90C58 85 51 81 51 75C51 68 59 65 64 72C69 65 77 68 77 75C77 81 70 85 64 90Z"/>
+    </g>
+    <path id="orbit" d="M12 67C6 98 122 98 116 67" fill="none" stroke="url(#ring)" stroke-width="1.8" transform="rotate(-26 64 67)"/>
+  </defs>
+  <rect x="1" y="1" width="126" height="126" rx="30" fill="url(#tile)" stroke="url(#rim)" stroke-width="1.5"/>
+  <circle cx="64" cy="64" r="62" fill="url(#halo)"/>
+  <path d="M12 67C12 46 116 46 116 67" transform="rotate(-26 64 67)" stroke="#fbacf1" stroke-opacity=".47" fill="none" stroke-width="1.3"/>
+  <use href="#paw" filter="url(#soft)" opacity=".63"/>
+  <use href="#paw"/>
+  <use href="#orbit" filter="url(#soft)"/>
+  <use href="#orbit"/>
+  <path fill="#ffe1fd" d="M97 22Q98 28 103 29Q98 30 97 36Q96 30 91 29Q96 28 97 22Z"/>
+</svg>

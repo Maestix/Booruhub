@@ -330,7 +330,8 @@ private fun Header(hub: Hub, feed: Feed, title: String?, note: String?, onBack: 
             )
             if (title == null && feed.tags.isNotBlank()) {
                 Box(
-                    Modifier.padding(start = 4.dp).size(22.dp).clip(S.pill).clickable { hub.search("") },
+                    Modifier.padding(start = 4.dp).size(22.dp).clip(S.pill)
+                        .clickable(onClickLabel = "Очистить запрос") { hub.search("") },
                     contentAlignment = Alignment.Center,
                 ) { Ico(Icons.Close, C.N500, size = 12.dp) }
             }
@@ -550,7 +551,7 @@ private fun Footer(hub: Hub, feed: Feed, empty: String) {
                 GhostButton("Искать дальше", { hub.load(feed, reset = false) }, icon = Icons.Refresh)
             }
             feed.end && feed.posts.isEmpty() -> Text(empty, style = T.small, textAlign = TextAlign.Center, modifier = Modifier.padding(horizontal = 32.dp))
-            feed.end -> Text("Это всё ✿", style = T.tiny)
+            feed.end -> Text("Больше постов нет", style = T.tiny)
         }
     }
 }
@@ -623,7 +624,8 @@ private fun TabsSheet(hub: Hub, onClose: () -> Unit) {
                             style = T.mono.copy(fontSize = 10.5.sp, color = C.N500),
                         )
                     }
-                    Box(Modifier.size(36.dp).clip(S.pill).clickable { hub.closeTab(i) }, contentAlignment = Alignment.Center) {
+                    Box(Modifier.size(36.dp).clip(S.pill).clickable(onClickLabel = "Закрыть вкладку") { hub.closeTab(i) },
+                        contentAlignment = Alignment.Center) {
                         Ico(Icons.Close, C.N500, size = 14.dp)
                     }
                 }
