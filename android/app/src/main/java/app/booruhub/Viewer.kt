@@ -7,7 +7,10 @@ import androidx.compose.ui.semantics.semantics
 import androidx.core.net.toUri
 
 import androidx.compose.runtime.derivedStateOf
-import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.Canvas
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.ui.graphics.StrokeCap
+import kotlin.math.abs
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.LocalIndication
@@ -874,6 +877,43 @@ private fun Still(
 }
 
 @Composable
+private fun SeekIndicator(side: Int, seconds: Int, tick: Int, active: Boolean) {
+    val accent = C.Accent
+    val sweep = remember { Animatable(0f) }
+    LaunchedEffect(tick, active) {
+        if (!active) return@LaunchedEffect
+        sweep.snapTo(0f)
+        sweep.animateTo(1f, tween(360, easing = LinearEasing))
+    }
+    Column(
+        Modifier.background(Color(0xE0140F1D), RoundedCornerShape(20.dp))
+            .padding(horizontal = 14.dp, vertical = 9.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(3.dp),
+    ) {
+        Canvas(Modifier.size(48.dp, 20.dp)) {
+            val progress = sweep.value
+            val direction = if (side < 0) -1f else 1f
+            val stroke = 3.dp.toPx()
+            // A short wave runs through the chevrons in playback order.
+            repeat(3) { i ->
+                val pulse = (1f - abs(progress * 4f - i - 1f)).coerceAtLeast(0f)
+                val x = center.x + direction * ((i - 1) * 12f + 3f * pulse).dp.toPx()
+                val tip = Offset(x + direction * 3.5.dp.toPx(), center.y)
+                val tail = x - direction * 3.5.dp.toPx()
+                val color = accent.copy(alpha = 0.68f + 0.32f * pulse)
+                drawLine(color, Offset(tail, center.y - 7.dp.toPx()), tip, stroke, StrokeCap.Round)
+                drawLine(color, Offset(tail, center.y + 7.dp.toPx()), tip, stroke, StrokeCap.Round)
+            }
+        }
+        Text(
+            "${if (side < 0) "−" else "+"}$seconds с",
+            style = T.card.copy(color = accent, fontSize = 15.sp),
+        )
+    }
+}
+
+@Composable
 internal fun DirectVideoScreen(hub: Hub, site: Site, url: String) {
     BackHandler { hub.closeDirectVideo() }
     Box(Modifier.fillMaxSize().background(Color.Black).windowInsetsPadding(WindowInsets.navigationBars)) {
@@ -1058,31 +1098,15 @@ private fun Video(url: String, above: Dp, chrome: Boolean, step: Int, takeReveal
                 contentAlignment = Alignment.Center,
             ) { Ico(Icons.Play, C.Accent, size = 34.dp) }
         }
-        for (side in listOf(-1, 1)) AnimatedVisibility(
-            seekSide == side,
-            enter = fadeIn(tween(120)),
-            exit = fadeOut(tween(260)),
-            modifier = Modifier.align(if (side < 0) Alignment.CenterStart else Alignment.CenterEnd).fillMaxHeight().fillMaxWidth(0.38f),
-        ) {
-            // An arc bulging in from the side, as an oval twice as wide as the box.
-            val shape = androidx.compose.foundation.shape.GenericShape { box, _ ->
-                val l = if (side < 0) -box.width else 0f
-                addOval(androidx.compose.ui.geometry.Rect(l, -box.height * 0.15f, l + box.width * 2, box.height * 1.15f))
-            }
-            // Each further tap bounces the label.
-            val pop = remember { androidx.compose.animation.core.Animatable(1f) }
-            LaunchedEffect(seekTick) {
-                pop.snapTo(1.18f)
-                pop.animateTo(1f, spring(dampingRatio = 0.45f, stiffness = 600f))
-            }
-            Box(Modifier.fillMaxSize().clip(shape).background(Color(0x33FFFFFF)), contentAlignment = Alignment.Center) {
-                Column(
-                    Modifier.graphicsLayer { scaleX = pop.value; scaleY = pop.value },
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    Text(if (side < 0) "◀◀" else "▶▶", style = T.body.copy(color = Color.White, fontSize = 18.sp))
-                    Text("${if (side < 0) "−" else "+"}${rememberLast(seekTotal.takeIf { it > 0 }) ?: step} с", style = T.card.copy(color = Color.White, fontSize = 15.sp))
+        for (side in -1..1 step 2) {
+            val active = seekSide == side
+            Box(
+                Modifier.align(if (side < 0) Alignment.CenterStart else Alignment.CenterEnd).fillMaxWidth(0.35f),
+                contentAlignment = Alignment.Center,
+            ) {
+                AnimatedVisibility(active, enter = fadeIn(tween(80)), exit = fadeOut(tween(160))) {
+                    val seconds = rememberLast(seekTotal.takeIf { active }) ?: step
+                    SeekIndicator(side, seconds, seekTick, active)
                 }
             }
         }

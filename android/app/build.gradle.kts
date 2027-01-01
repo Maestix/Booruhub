@@ -21,8 +21,8 @@ android {
             if (project.hasProperty("arm64Only")) abiFilters.remove("x86_64")
         }
         targetSdk = 37
-        versionCode = 43
-        versionName = "0.5.30"
+        versionCode = 44
+        versionName = "0.5.31"
     }
 
     // Release builds are signed with the key named in android/keystore.properties
