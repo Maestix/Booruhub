@@ -38,7 +38,7 @@ Browse e621, Danbooru, Gelbooru, Rule34 and Konachan in one feed on Android. Eac
 | Gelbooru and Rule34 | User ID and API key for each site | On device |
 | Konachan | No sign-in required | On device |
 
-For Gelbooru and Rule34, open **My Account → Options → API Access Credentials** on the site. In BooruHub, go to **Настройки → Аккаунты → Другие источники** and select the site. Paste the entire `&api_key=…&user_id=…` string into either field.
+For Gelbooru and Rule34, open **My Account → Options → API Access Credentials** on the site. In BooruHub, go to **Настройки → Аккаунты → Источники** and select the site. Paste the entire `&api_key=…&user_id=…` string into either field.
 
 </details>
 

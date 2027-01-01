@@ -30,7 +30,6 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -41,7 +40,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil3.SingletonImageLoader
@@ -159,31 +157,10 @@ private fun SettingsContent(hub: Hub, section: SettingsSection?, query: String, 
     ) {
         if (section == null) SettingsIndex(hub, cache, query, onQuery)
 
-        val user = hub.user
-        if (section == SettingsSection.Accounts) Group("E621") {
-            if (user != null) {
-                Row(
-                    Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    Box(
-                        Modifier.size(38.dp).clip(RoundedCornerShape(13.dp)).background(C.Glow),
-                        contentAlignment = Alignment.Center,
-                    ) { Text(user.take(1).uppercase(), style = T.card.copy(color = Color.White)) }
-                    Column(Modifier.weight(1f)) {
-                        Text(user, style = T.card.copy(fontSize = 14.5.sp))
-                        Text("e621 · API-ключ", style = T.mono.copy(fontSize = 11.sp, color = C.N500))
-                    }
-                }
-                SettingRow("Выйти", "", labelColor = C.Bad) { hub.logout() }
-            } else {
-                LoginForm(hub)
+        if (section == SettingsSection.Accounts) Group("ИСТОЧНИКИ") {
+            Site.entries.filterNot { it == Site.Konachan }.forEachIndexed { i, site ->
+                SiteLogin(hub, site, hairline = i > 0)
             }
-        }
-
-        if (section == SettingsSection.Accounts) Group("ДРУГИЕ ИСТОЧНИКИ") {
-            listOf(Site.Danbooru, Site.Gelbooru, Site.Rule34).forEachIndexed { i, s -> SiteLogin(hub, s, hairline = i > 0) }
         }
 
         if (section == SettingsSection.Accounts) Group("ПРОВЕРКА CLOUDFLARE") {
@@ -434,29 +411,5 @@ private fun ToggleRow(label: String, on: Boolean, hairline: Boolean = true, onCh
     ) {
         Text(label, style = T.body.copy(fontSize = 14.sp), modifier = Modifier.weight(1f))
         Toggle(on, onChange = onChange)
-    }
-}
-
-@Composable
-private fun LoginForm(hub: Hub) {
-    Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        Text(
-            "e621 пускает приложения по имени и API-ключу, не по паролю. Ключ — на сайте: Account → Manage API Access.",
-            style = T.small.copy(fontSize = 12.5.sp),
-        )
-        Field(hub.draftUser, { hub.draftUser = it }, "Имя пользователя", Modifier.fillMaxWidth(), ime = ImeAction.Next, leading = Icons.User)
-        Field(
-            hub.draftKey, { hub.draftKey = it }, "API-ключ", Modifier.fillMaxWidth(),
-            secret = true, ime = ImeAction.Done, onIme = { hub.login() }, leading = Icons.Key,
-        )
-        hub.loginError?.let { Text(it, style = T.small.copy(color = C.Bad)) }
-        if (hub.signingIn) {
-            Box(Modifier.fillMaxWidth().height(50.dp), contentAlignment = Alignment.Center) {
-                CircularProgressIndicator(color = C.Accent, strokeWidth = 2.5.dp, modifier = Modifier.size(26.dp))
-            }
-        } else {
-            PrimaryButton("Войти", { hub.login() }, Modifier.fillMaxWidth())
-        }
-        GhostButton("Найти ключ на сайте", { hub.openKeyPage() }, Modifier.fillMaxWidth(), color = C.Violet, icon = Icons.Key)
     }
 }

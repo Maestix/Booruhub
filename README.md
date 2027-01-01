@@ -38,7 +38,7 @@ BooruHub собирает посты с e621, Danbooru, Gelbooru, Rule34 и Kona
 | Gelbooru и Rule34 | User ID и API-ключ для каждого сайта | На устройстве |
 | Konachan | Можно без входа | На устройстве |
 
-Для Gelbooru и Rule34 откройте на сайте **My Account → Options → API Access Credentials**. В BooruHub перейдите в **Настройки → Аккаунты → Другие источники** и выберите сайт. Строку `&api_key=…&user_id=…` можно вставить целиком в любое из двух полей.
+Для Gelbooru и Rule34 откройте на сайте **My Account → Options → API Access Credentials**. В BooruHub перейдите в **Настройки → Аккаунты → Источники** и выберите сайт. Строку `&api_key=…&user_id=…` можно вставить целиком в любое из двух полей.
 
 </details>
 

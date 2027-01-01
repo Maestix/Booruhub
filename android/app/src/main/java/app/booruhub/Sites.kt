@@ -59,7 +59,9 @@ enum class Site(
 ) {
     E621(
         "e621", "e621", "E6", Color(0xFF8EA0FF), "https://e621.net", keyed = false, favs = true,
-        "Имя пользователя", "", "https://e621.net/session/new",
+        "Имя пользователя",
+        "Для входа нужны имя пользователя и API-ключ. На сайте откройте Account → Manage API Access.",
+        "https://e621.net/session/new",
     ),
     Danbooru(
         "danbooru", "Danbooru", "DB", Color(0xFFF0A3C8), "https://danbooru.donmai.us", keyed = false, favs = true,
@@ -230,10 +232,16 @@ fun SourcesSheet(hub: Hub, onClose: () -> Unit) {
 /** A site's sign-in in the settings: a name (or user id) and an API key, checked by the site before they are kept. */
 @Composable
 fun SiteLogin(hub: Hub, s: Site, hairline: Boolean) {
-    val login = hub.logins[s.code]
-    var open by remember { mutableStateOf(false) }
-    var user by remember { mutableStateOf("") }
-    var key by remember { mutableStateOf("") }
+    val e621 = s == Site.E621
+    val login = if (e621) hub.user else hub.logins[s.code]?.first
+    val keyFound = e621 && hub.draftKey.isNotBlank()
+    var open by remember(s, login) { mutableStateOf(keyFound) }
+    androidx.compose.runtime.LaunchedEffect(keyFound) {
+        if (keyFound) open = true
+    }
+    var user by remember(s, login) { mutableStateOf("") }
+    var key by remember(s, login) { mutableStateOf("") }
+    val submit: () -> Unit = { if (e621) hub.login() else hub.siteLogin(s, user, key) }
     val ctx = LocalContext.current
     if (hairline) Hairline()
     Row(
@@ -252,7 +260,7 @@ fun SiteLogin(hub: Hub, s: Site, hairline: Boolean) {
             Text(s.title, style = T.card.copy(fontSize = 14.5.sp))
             Text(
                 when {
-                    login != null -> "вход: ${login.first}"
+                    login != null -> "вход: $login"
                     s.keyed -> "нужен API-ключ"
                     else -> "без входа"
                 },
@@ -263,7 +271,9 @@ fun SiteLogin(hub: Hub, s: Site, hairline: Boolean) {
             Text(
                 "Выйти",
                 style = T.body.copy(fontSize = 13.sp, color = C.Bad),
-                modifier = Modifier.clip(S.pill).clickable { hub.siteLogout(s) }.padding(horizontal = 8.dp, vertical = 4.dp),
+                modifier = Modifier.clip(S.pill).clickable {
+                    if (e621) hub.logout() else hub.siteLogout(s)
+                }.padding(horizontal = 8.dp, vertical = 4.dp),
             )
         } else {
             Ico(Icons.Down, C.N500, size = 16.dp)
@@ -272,22 +282,30 @@ fun SiteLogin(hub: Hub, s: Site, hairline: Boolean) {
     if (login == null && open) {
         Column(Modifier.fillMaxWidth().padding(start = 14.dp, end = 14.dp, bottom = 14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Text(s.help, style = T.small.copy(fontSize = 12.5.sp))
-            Field(user, { user = it }, s.userLabel, Modifier.fillMaxWidth(), ime = ImeAction.Next, leading = Icons.User)
             Field(
-                key, { key = it }, "API-ключ", Modifier.fillMaxWidth(),
-                secret = true, ime = ImeAction.Done, onIme = { hub.siteLogin(s, user, key) }, leading = Icons.Key,
+                if (e621) hub.draftUser else user, { if (e621) hub.draftUser = it else user = it },
+                s.userLabel, Modifier.fillMaxWidth(), ime = ImeAction.Next, leading = Icons.User,
             )
-            hub.siteError[s.code]?.let { Text(it, style = T.small.copy(color = C.Bad)) }
-            if (hub.siteBusy == s.code) {
+            Field(
+                if (e621) hub.draftKey else key, { if (e621) hub.draftKey = it else key = it },
+                "API-ключ", Modifier.fillMaxWidth(),
+                secret = true, ime = ImeAction.Done, onIme = submit, leading = Icons.Key,
+            )
+            (if (e621) hub.loginError else hub.siteError[s.code])?.let { Text(it, style = T.small.copy(color = C.Bad)) }
+            val busy = if (e621) hub.signingIn else hub.siteBusy == s.code
+            if (busy) {
                 Box(Modifier.fillMaxWidth().height(50.dp), contentAlignment = Alignment.Center) {
                     CircularProgressIndicator(color = C.Accent, strokeWidth = 2.5.dp, modifier = Modifier.size(26.dp))
                 }
             } else {
-                PrimaryButton("Войти", { hub.siteLogin(s, user, key) }, Modifier.fillMaxWidth())
+                PrimaryButton("Войти", submit, Modifier.fillMaxWidth())
             }
             GhostButton(
                 "Открыть страницу с ключом",
-                { runCatching { openOutsideBooruHub(ctx, s.keyPage.toUri()) } },
+                {
+                    if (e621) hub.openKeyPage()
+                    else runCatching { openOutsideBooruHub(ctx, s.keyPage.toUri()) }
+                },
                 Modifier.fillMaxWidth(), color = C.Violet, icon = Icons.External,
             )
         }
