@@ -219,7 +219,7 @@ private fun SettingsContent(hub: Hub, section: SettingsSection?, query: String, 
             SettingRow("Двойной тап по фото", if (hub.doubleLike) "Лайк" else "Зум", C.Accent, hairline = false) {
                 hub.chooseDoubleLike(!hub.doubleLike)
             }
-            Text("Касание скрывает панели, свайп вниз закрывает просмотр. Для масштаба сведите или разведите пальцы.", style = T.small, modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp))
+            Text("Смахните фото или видео вверх или вниз, чтобы закрыть просмотр. Потяните нижнюю панель вверх, чтобы открыть информацию о посте. Коснитесь фото, чтобы скрыть панели. Сведите или разведите пальцы для изменения масштаба.", style = T.small, modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp))
         }
         if (section == SettingsSection.Storage) Group("ИСТОРИЯ ПРОСМОТРОВ") {
             ToggleRow("Хранить последние 100 постов", hub.recording, hairline = false, onChange = hub::chooseRecording)

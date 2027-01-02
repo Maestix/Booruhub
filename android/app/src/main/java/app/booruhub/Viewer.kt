@@ -218,14 +218,34 @@ fun ViewerScreen(hub: Hub, feed: Feed, start: Int) {
         }
     }
 
+    val dismissThreshold = with(density) { 100.dp.toPx() }
+    val dismissScope = androidx.compose.runtime.rememberCoroutineScope()
+    var dragY by remember { mutableFloatStateOf(0f) }
+    var settling by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
+    var multiTouch by remember { mutableStateOf(false) }
+    fun progress() = (abs(dragY) / dismissThreshold).coerceAtMost(1f)
+    fun settle(close: Boolean) {
+        settling?.cancel()
+        val from = dragY
+        val target = if (close) from + kotlin.math.sign(from) * dismissThreshold else 0f
+        settling = dismissScope.launch {
+            androidx.compose.animation.core.animate(
+                from, target,
+                animationSpec = if (close) tween(160) else spring(dampingRatio = 0.82f, stiffness = 450f),
+            ) { y, _ -> dragY = y }
+        }
+        if (close) hub.closeViewer(feed, pager.currentPage)
+    }
+    val fadeControls = Modifier.graphicsLayer { alpha = 1f - progress() }
     Box(
         Modifier
             .fillMaxSize()
-            .background(Color(0xFF0B0810))
+            .drawBehind { drawRect(Color(0xFF0B0810), alpha = 1f - 0.72f * progress()) }
             // Sees every touch first and takes none of them.
             .pointerInput(Unit) {
                 awaitEachGesture {
                     awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                    multiTouch = false
                     revealing = !chrome
                     if (feed.posts.getOrNull(pager.currentPage)?.isVideo == true) chrome = true
                     touching = true
@@ -233,20 +253,28 @@ fun ViewerScreen(hub: Hub, feed: Feed, start: Int) {
                     // Nothing hides while a finger stays down, however long it drags.
                     do {
                         val event = awaitPointerEvent(PointerEventPass.Initial)
+                        if (event.changes.size > 1) multiTouch = true
                     } while (event.changes.any { it.pressed })
                     touching = false
                     touches++
                 }
             },
     ) {
-        HorizontalPager(pager, modifier = Modifier.pointerInput(zoomed, onVideo) {
-            if (zoomed || onVideo) return@pointerInput
-            var distance = 0f
-            val threshold = 100.dp.toPx()
+        // Only the media owns this gesture. The info panel has its own drag and scroll.
+        HorizontalPager(pager, modifier = Modifier.pointerInput(zoomed, dismissThreshold) {
+            if (zoomed) {
+                if (dragY != 0f) settle(false)
+                return@pointerInput
+            }
             detectVerticalDragGestures(
-                onDragStart = { distance = 0f },
-                onDragEnd = { if (distance > threshold) hub.closeViewer(feed, pager.currentPage) },
-            ) { _, dy -> distance += dy }
+                onDragStart = { settling?.cancel() },
+                onDragCancel = { settle(false) },
+                onDragEnd = { settle(!multiTouch && abs(dragY) >= dismissThreshold) },
+            ) { _, dy -> if (!multiTouch) dragY += dy }
+        }.graphicsLayer {
+            translationY = dragY
+            scaleX = 1f - 0.12f * progress()
+            scaleY = scaleX
         }, beyondViewportPageCount = 1, key = { feed.posts.getOrNull(it)?.key ?: it }) { page ->
             val p = feed.posts.getOrNull(page) ?: return@HorizontalPager
             // A blacklisted post (kept blurred in the grid) stays blurred here
@@ -296,7 +324,7 @@ fun ViewerScreen(hub: Hub, feed: Feed, start: Int) {
         val p = feed.posts.getOrNull(index)
 
         // Top: back, where we are, what kind of file — as in the design.
-        AnimatedVisibility(p != null && chrome && !zoomed, enter = fadeIn(), exit = fadeOut(), modifier = Modifier.align(Alignment.TopCenter)) {
+        AnimatedVisibility(p != null && chrome && !zoomed, enter = fadeIn(), exit = fadeOut(), modifier = Modifier.align(Alignment.TopCenter).then(fadeControls)) {
             if (p == null) return@AnimatedVisibility
             Row(
                 Modifier
@@ -333,7 +361,7 @@ fun ViewerScreen(hub: Hub, feed: Feed, start: Int) {
             p != null && chrome && !zoomed,
             enter = fadeIn() + slideInVertically { it / 3 },
             exit = fadeOut() + slideOutVertically { it },
-            modifier = Modifier.align(Alignment.BottomCenter),
+            modifier = Modifier.align(Alignment.BottomCenter).then(fadeControls),
         ) {
             if (p == null) return@AnimatedVisibility
             InfoPanel(
