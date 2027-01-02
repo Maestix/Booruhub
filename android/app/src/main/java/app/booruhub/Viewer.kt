@@ -240,7 +240,11 @@ fun ViewerScreen(hub: Hub, feed: Feed, start: Int) {
     Box(
         Modifier
             .fillMaxSize()
-            .drawBehind { drawRect(Color(0xFF0B0810), alpha = 1f - 0.72f * progress()) }
+            .drawBehind {
+                // Keep the grid dim until the viewer fades out on release.
+                val reveal = (abs(dragY) / size.height.coerceAtLeast(1f) * 1.5f).coerceAtMost(0.38f)
+                drawRect(Color(0xFF0B0810), alpha = 1f - reveal)
+            }
             // Sees every touch first and takes none of them.
             .pointerInput(Unit) {
                 awaitEachGesture {
